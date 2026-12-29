@@ -4,6 +4,7 @@ rem hardware. Point dropflash at it with:
 rem   set STM32_PRG_PATH=%CD%\tools\fake-cli\STM32_Programmer_CLI.cmd
 rem Set TWO=1 to report a second probe. Set BAD=1 to add an ST-LINK the CLI
 rem cannot open (as 2.23.0 reports one). Set FAIL=1 to make every command fail.
+rem Set NOTARGET_FILE to a path: while that file exists, connects see 0 V.
 rem It prints no progress bars (batch can't easily emit bare CRs); the .sh version does.
 
 echo       STM32CubeProgrammer v2.17.0
@@ -14,6 +15,12 @@ rem probe is wired to a different chip, so Identify labels them apart.
 set "SN=066DFF555654725187131726"
 call :take_sn %*
 echo ST-LINK SN  : %SN%
+rem While the file named by NOTARGET_FILE exists, the target is unplugged.
+if defined NOTARGET_FILE if exist "%NOTARGET_FILE%" (
+  echo Voltage     : 0.00V
+  echo Error: No STM32 target found! If your product embeds Debug Authentication, please perform a discovery using Debug Authentication
+  exit /b 1
+)
 if "%SN%"=="003A00283132511738363431" (
   echo Voltage     : 3.30V
   echo Device ID   : 0x460

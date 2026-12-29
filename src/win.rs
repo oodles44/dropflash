@@ -1,5 +1,6 @@
 //! The few Win32 calls dropflash needs, declared by hand rather than adding a
-//! bindings crate for five functions. Windows only.
+//! bindings crate for a handful of functions. Windows only. (The tray icon's
+//! own calls live in `tray.rs`.)
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -65,6 +66,115 @@ unsafe extern "system" {
     fn AllowSetForegroundWindow(process_id: u32) -> i32;
     fn MonitorFromPoint(pt: Point, flags: u32) -> *mut c_void;
     fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+    fn GetCursorPos(p: *mut Point) -> i32;
+    fn GetAsyncKeyState(key: i32) -> i16;
+    fn FindWindowExW(parent: Handle, after: Handle, class: *const u16, title: *const u16) -> Handle;
+    fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
+    fn SetWindowPos(hwnd: Handle, after: Handle, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> u32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcessId() -> u32;
+}
+
+#[link(name = "shcore")]
+unsafe extern "system" {
+    fn GetDpiForMonitor(monitor: *mut c_void, kind: u32, dpi_x: *mut u32, dpi_y: *mut u32) -> i32;
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn ShellExecuteW(
+        hwnd: Handle,
+        verb: *const u16,
+        file: *const u16,
+        params: *const u16,
+        dir: *const u16,
+        show: i32,
+    ) -> Handle;
+}
+
+const MONITOR_DEFAULTTONEAREST: u32 = 2;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOACTIVATE: u32 = 0x0010;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Open a web link in the default browser.
+pub fn open_url(url: &str) {
+    let (verb, file) = (wide("open"), wide(url));
+    // SAFETY: NUL-terminated strings that outlive the call.
+    unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+}
+
+/// Is a mouse button held down right now (anywhere on the desktop)?
+pub fn mouse_down() -> bool {
+    // SAFETY: plain calls. VK_LBUTTON = 1, VK_RBUTTON = 2.
+    unsafe { (GetAsyncKeyState(1) as u16 & 0x8000) != 0 || (GetAsyncKeyState(2) as u16 & 0x8000) != 0 }
+}
+
+/// Where to put a borderless window of `size` points next to `anchor` (the
+/// tray icon, in physical pixels), or next to the pointer without one:
+/// centred above it, kept inside that monitor's work area. Physical pixels.
+pub fn spot_near(anchor: Option<Rect>, size: (f32, f32)) -> (i32, i32) {
+    // SAFETY: plain calls with locals that outlive them.
+    unsafe {
+        let (cx, top) = match anchor {
+            Some(r) => ((r.left + r.right) / 2, r.top),
+            None => {
+                let mut p = Point { x: 0, y: 0 };
+                GetCursorPos(&mut p);
+                (p.x, p.y)
+            }
+        };
+        let mon = MonitorFromPoint(Point { x: cx, y: top }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            monitor: Rect::default(),
+            work: Rect::default(),
+            flags: 0,
+        };
+        GetMonitorInfoW(mon, &mut info);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        if GetDpiForMonitor(mon, 0, &mut dx, &mut dy) < 0 {
+            dx = 96;
+        }
+        let scale = dx as f32 / 96.0;
+        let (w, h) = ((size.0 * scale) as i32, (size.1 * scale) as i32);
+        let m = (12.0 * scale) as i32;
+        let a = info.work;
+        let x = (cx - w / 2).min(a.right - w - m).max(a.left + m);
+        let y = (top - h - m).min(a.bottom - h - m).max(a.top + m);
+        (x, y)
+    }
+}
+
+/// Move this process's window titled `title` to (x, y) in physical pixels,
+/// without activating it. False if there is no such window (yet).
+pub fn move_own_window(title: &str, x: i32, y: i32) -> bool {
+    let t = wide(title);
+    // SAFETY: plain calls; `t` outlives them.
+    unsafe {
+        let me = GetCurrentProcessId();
+        let mut after: Handle = null_mut();
+        loop {
+            let h = FindWindowExW(null_mut(), after, std::ptr::null(), t.as_ptr());
+            if h.is_null() {
+                return false;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid == me {
+                SetWindowPos(h, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                return true;
+            }
+            after = h;
+        }
+    }
 }
 
 /// Create one instance of an inbound (client writes, we read) local pipe.

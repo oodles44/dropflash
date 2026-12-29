@@ -8,6 +8,8 @@ mod parse;
 mod proglog;
 mod settings;
 mod theme;
+mod tray;
+mod update;
 #[cfg(windows)]
 mod win;
 
@@ -34,33 +36,18 @@ fn main() -> eframe::Result {
     };
 
     let saved = settings::Settings::load();
-    // A file that will only be loaded needs the full window, not the pad.
-    let loads_only = file.is_some() && !(auto || saved.flash_on_launch);
-    let start_pad = saved.drop_pad && !loads_only;
-
-    let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("dropflash")
+    let viewport = eframe::egui::ViewportBuilder::default()
+        .with_title(app::title_base())
         .with_drag_and_drop(true)
         // The same image build.rs embeds in the exe, so they always match.
-        .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default());
-    viewport = if start_pad {
-        // Placed on the first frame, once the screen's scale is known.
-        viewport
-            .with_inner_size(settings::PAD_SIZE)
-            .with_min_inner_size(settings::PAD_SIZE)
-            .with_decorations(false)
-            .with_resizable(false)
-            .with_always_on_top()
-    } else {
-        viewport
-            .with_inner_size(saved.window_size())
-            .with_maximized(saved.window_maximized)
-            .with_min_inner_size(settings::MIN_WINDOW)
-    };
+        .with_icon(app::icon())
+        .with_inner_size(saved.window_size())
+        .with_maximized(saved.window_maximized)
+        .with_min_inner_size(settings::MIN_WINDOW);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "dropflash",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, file, auto, start_pad, listener)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, file, auto, listener)))),
     )
 }

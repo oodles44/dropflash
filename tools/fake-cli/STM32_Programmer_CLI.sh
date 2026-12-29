@@ -19,6 +19,11 @@ esac
 sn=066DFF555654725187131726
 for a in "$@"; do case "$a" in sn=*) sn=${a#sn=};; esac; done
 echo "ST-LINK SN  : $sn"
+# While the file named by NOTARGET_FILE exists, the target is unplugged.
+if [ -n "$NOTARGET_FILE" ] && [ -e "$NOTARGET_FILE" ]; then
+  printf 'Voltage     : 0.00V\nError: No STM32 target found!\n'
+  exit 1
+fi
 if [ "$sn" = 003A00283132511738363431 ]; then
   printf 'Voltage     : 3.30V\nDevice ID   : 0x460\nDevice name : STM32G07x/G08x\nFlash size  : 128 KBytes\nDevice type : MCU\nDevice CPU  : Cortex-M0+\n'
 else

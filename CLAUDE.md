@@ -16,18 +16,15 @@ New PC setup: install Rust (MSVC), plus VS Build Tools with "Desktop development
 - 0.1.1 (Identify banner fix, fake-CLI `sn=` fix) was released 2026-12-29.
 - **Replace `docs/screenshot.png`** when a probe is attached: probe chosen, a file loaded, a finished flash. The current one comes from the fake CLI with no probe chosen.
 
-**0.2 (branch `drop-pad`, built 2026-12-29, not merged yet): Drop Pad and one copy at a time.** What the user asked for: drop a `.hex`/`.elf` and have it flash at once if `flash_on_drop` is on, or bring the full window forward with the file loaded if not.
-- **Why a pad:** tray icons aren't drop targets (`Shell_NotifyIcon` has no drag-and-drop), and a pinned taskbar button doesn't hand a dropped file to the app. Hovering a dragged file over a *running* app's taskbar button does bring its window forward.
-- **How it works:** `App::pad` switches the one root viewport between full and compact (decorations, size, `WindowLevel::AlwaysOnTop` via `ViewportCommand`s in `set_pad`), so there's one taskbar button. `settings.drop_pad` starts it as the pad (`main.rs` builds the viewport that way) and shows the Pad button. `pad_pos` is saved. `fit_on_screen` keeps the pad and the full window on a monitor that exists. `pick_probe` and load-only drops expand to the full window.
-- **One copy:** `instance.rs` uses a per-user named pipe, with the first copy claiming it via `FILE_FLAG_FIRST_PIPE_INSTANCE`. A later launch sends `{file, auto}`, calls `AllowSetForegroundWindow`, and exits; if nobody answers within 3 s it runs normally. The forwarded file goes through `open_file` with `auto || flash_on_launch`.
-- **`App::logic`** (eframe 0.38) now does the polling, the queues and forwarded requests, because eframe skips `ui` while the window is minimized.
-- **Checked** with the release exe and the fake CLI:
-  - The pad keeps `WS_MINIMIZEBOX`.
-  - A forwarded file reached a minimized pad, which restored itself, flashed, and logged a pass row; the second copy exited in 143 ms.
-  - With two probes, it expanded to the picker.
-  - Open → Pad → Open, driven through UI Automation (AccessKit), restored both the size and the position.
-- **Not yet checked by hand:** the taskbar click toggling, a real drag-and-drop onto the pad and onto the taskbar button, mixed-DPI monitors, and the feel of focus rescans while using the pad. This session couldn't move the mouse (`SetCursorPos` had no effect), so drive buttons through UI Automation instead.
-- **Later:** a real tray icon (close to tray, with an Open/Quit menu) would need a tray crate such as `tray-icon`. Weigh its dependency cost.
+**0.2 (branch `drop-pad`, not merged yet): tray icon, Drop Pad, one copy at a time, fixed layout, update check.** Version is `0.2.0-dev` until release.
+- **What the user wants** (2026-12-29 feedback on the first pad build, which turned the one window into the pad): a *real tray icon* like their usbwatch app (close to tray, menu), with the pad as its *own window* popping out of the tray icon on click, ideally also when a dragged file hovers the icon. A pad drop with `flash_on_drop` off should not open the main window. They don't want taskbar-button show/hide as a feature (that's just Windows).
+- **Tray** (`tray.rs`, hand-rolled `Shell_NotifyIcon`, no crate): hidden top-level window on its own thread (top-level, not message-only, so it hears `TaskbarCreated` and re-adds the icon when Explorer restarts). NOTIFYICON_VERSION_4. Click → `Event::Click` (pad toggle, or main window if `drop_pad` is off), double-click → main window, right-click → native menu (Open, Show/Hide Drop Pad, Update available, Quit). Tray icons aren't drop targets, so a 100 ms timer spots a drag: a button held since it went down *outside* the icon rect, then the pointer over the icon (`Shell_NotifyIconGetRect`) → `Event::DragHover` → pad opens unfocused ("peek") and closes again 0.7 s after the button comes up without a drop.
+- **Close to tray:** the root's close request → `CancelClose` + `Visible(false)`; one toast per session. Quit (tray menu) sets `quitting`. Hiding (not minimizing) also avoids the RDP "minimized stub" problem: the user found the old pad as a blank sliver after RDP reconnects, likely a minimized window shown without a taskbar button. `guard_window_size` also restores a visible window smaller than `MIN_WINDOW`.
+- **Pad** = an immediate viewport (`show_viewport_immediate`, title `dropflash pad`, no taskbar, always on top, `with_active(false)`), its builder constant while open. eframe runs the hidden root's `ui` as long as a child viewport is visible; to *open* it from `logic` while everything is hidden, send `RequestPaintWhileHidden` to the root. Placement: `win::spot_near` (tray icon rect, monitor DPI from `GetDpiForMonitor`) then `win::move_own_window` (SetWindowPos in physical pixels), since egui positions new windows in ambiguous logical units. Whole pad drags (`ui.interact` on the background first, `selectable_labels` off). Drop with `flash_on_drop` off → `pad_confirm` shows a Flash button. Launch hand-offs while the window is hidden show on the pad. `pick_probe` opens the main window.
+- **Layout:** fixed-size status box (`STATUS_HEIGHT`) under the tabs on every tab, the Flash button to its left on the Flash tab; tab content in a fixed `TAB_HEIGHT` scroll area; log below. Settings tab shows `about_ui` (version, links, update check, embedded CHANGELOG) instead of the log. Background scans and Identify don't replace a PASS/FAIL in the box. A file change clears the outcome.
+- **Update check** (`update.rs`): `%SystemRoot%\System32\curl.exe` against GitHub's `releases/latest`, 15 s after start then daily, setting `check_updates`. `is_newer` treats `0.2.0` as newer than `0.2.0-dev`.
+- **Checked** with the release exe and the fake CLI (`USERNAME=dftest` to get a separate pipe from the user's running copy): title shows the version; the tray icon is added (rect from `Shell_NotifyIconGetRect`); WM_CLOSE hides to the tray and the process stays; a hand-off while hidden opened the pad right above the tray icon and flashed it (pass row logged), second copy exited in 91 ms; plain launch brings the window back; screenshots of Flash/Settings/Erase tabs; 0 V Identify clears the device line (`NOTARGET_FILE`); the update check reached GitHub.
+- **Not checked (no mouse in this session):** tray clicks and the menu, dragging a file onto the tray icon (the peek), a real drop onto the pad, the pad's Open/× (AccessKit only exposes the root window to UI Automation), mixed-DPI placement.
 
 **Later / nice to have:**
 - GitHub Actions Windows workflow (build, test, clippy).
@@ -55,10 +52,12 @@ New PC setup: install Rust (MSVC), plus VS Build Tools with "Desktop development
 | `src/proglog.rs` | Programming log (CSV, one row per flash attempt) per `LOG_FORMAT.md`: the column contract, append-only writing that follows an existing file's header, SHA-256 of the raw file and of the decoded image (`.hex`/`.srec`/`.bin`/`.elf`), the UID address table and `-r32` parsing, and `failed_step` from the flash output. **No UI code here.** |
 | `build.rs`, `assets/` | Embeds `assets/icon.ico` and version info in the Windows exe (`winresource`; skipped on other targets, and only a warning if `rc.exe` is missing). `assets/icon.png` is the runtime window icon. Both are drawn by `tools/icon/make_icon.py` (Pillow): a Dracula-coloured drop with a lightning bolt. |
 | `src/instance.rs` | One copy per user: the named-pipe claim, the listener thread, and `forward()` for later launches. **No UI code here.** |
-| `src/win.rs` | Hand-declared Win32 calls (named pipes, `AllowSetForegroundWindow`, monitor work areas). `#[cfg(windows)]` only. |
+| `src/win.rs` | Hand-declared Win32 calls (named pipes, `AllowSetForegroundWindow`, monitor work areas, placing the pad, opening links, mouse-button state). `#[cfg(windows)]` only. |
+| `src/tray.rs` | The tray icon: hidden window and message loop on its own thread, menu, toasts, drag-onto-icon detection; sends `tray::Event`s. Stub elsewhere. **No UI code here.** |
+| `src/update.rs` | Update check: `curl.exe` against GitHub's latest release, tag parsing and version comparison. **No UI code here.** |
 | `src/theme.rs` | Dracula palette and egui visuals, applied in `App::new`. `app.rs` takes its status colours from here. |
 | `src/app.rs` | The egui UI. One `Job` at a time; `poll()` drains the channel each frame and `finish()` dispatches on `JobKind`. Every command's output is re-parsed for the device block. |
-| `tools/fake-cli/` | Stand-ins for the CLI (`.cmd` for Windows, `.sh` for WSL or Linux). `TWO=1` reports two probes; `BAD=1` adds one the CLI cannot open. |
+| `tools/fake-cli/` | Stand-ins for the CLI (`.cmd` for Windows, `.sh` for WSL or Linux). `TWO=1` reports two probes; `BAD=1` adds one the CLI cannot open; `FAIL=1` fails everything; while the file named by `NOTARGET_FILE` exists, connects see 0 V. |
 
 egui 0.38 API notes (it changed a lot recently):
 - `App::ui(&mut self, ui, frame)` replaces `update`.
@@ -80,7 +79,8 @@ Test the UI without hardware:
 ```
 set STM32_PRG_PATH=%CD%\tools\fake-cli\STM32_Programmer_CLI.cmd
 set TWO=1
-set DROPFLASH_MULTI=1   (else a dropflash that's already open takes the file)
+set DROPFLASH_MULTI=1   (else a dropflash that's already open takes the file;
+                         or set USERNAME=dftest to test the hand-off against a separate pipe)
 cargo run -- some.hex
 ```
 To keep your own settings out of it, point `APPDATA` at a scratch folder first: the settings live in `%APPDATA%\dropflash`.

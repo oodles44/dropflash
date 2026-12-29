@@ -8,10 +8,39 @@ use crate::settings::{self, Settings};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 const DEFAULT_BASE: u64 = 0x0800_0000;
-use crate::instance;
 use crate::theme::{BG as ON_COLOUR, BG_DARK, COMMENT, CURRENT, FG, GREEN, ORANGE as AMBER, PURPLE, RED};
+use crate::{instance, tray, update};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Shown in the About section of the Settings tab.
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+/// The pad's window title (it has no title bar; this finds it to move it).
+const PAD_TITLE: &str = "dropflash pad";
+
+/// "dropflash 0.2.0": the window title when nothing is going on.
+pub fn title_base() -> String {
+    format!("dropflash {VERSION}")
+}
+
+/// The window icon: the same image build.rs embeds in the exe.
+pub fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()
+}
+
+/// Where a file came from, which decides what happens to it.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    /// Dropped on the main window.
+    Window,
+    /// Dropped on the Drop Pad.
+    Pad,
+    /// Handed over by a later launch (a file dropped on the exe or a shortcut).
+    Launch,
+}
 
 #[derive(Clone, PartialEq)]
 enum JobKind {
@@ -45,6 +74,58 @@ impl JobKind {
             JobKind::ReadUid(_) => "Read chip UID",
         }
     }
+
+    /// For the status box while it runs.
+    fn doing(&self) -> &'static str {
+        match self {
+            JobKind::ListProbes => "Scanning for ST-LINKs",
+            JobKind::Connect => "Connecting",
+            JobKind::Flash => "Flashing",
+            JobKind::Read(_) => "Reading flash",
+            JobKind::Erase => "Mass erasing",
+            JobKind::Reset => "Resetting",
+            JobKind::ObDisplay => "Reading option bytes",
+            JobKind::ObWrite => "Writing option byte",
+            JobKind::Identify(_) => "Identifying probes",
+            JobKind::ReadUid(_) => "Reading chip UID",
+        }
+    }
+}
+
+/// Paint a status box: `fill` over `rect`, `text` centred in `text_rect`
+/// (shrunk to fit), and a progress bar along the bottom if given.
+#[allow(clippy::too_many_arguments)]
+fn paint_status(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    text_rect: egui::Rect,
+    fill: Color32,
+    text: &str,
+    colour: Color32,
+    progress: Option<f32>,
+    size: f32,
+) {
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6.0, fill);
+    if let Some(p) = progress {
+        let mut bar = rect.shrink(8.0);
+        bar.set_top(bar.bottom() - 6.0);
+        painter.rect_filled(bar, 3.0, BG_DARK);
+        bar.set_width(bar.width() * p.clamp(0.0, 1.0));
+        painter.rect_filled(bar, 3.0, PURPLE);
+    }
+    // Long messages (a failure with its hint) get smaller type, not more room.
+    let size = match text.chars().count() {
+        n if n > 90 => size * 0.62,
+        n if n > 50 => size * 0.75,
+        _ => size,
+    };
+    let font = egui::FontId::proportional(size);
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, colour, text_rect.width() - 20.0);
+    job.halign = egui::Align::Center;
+    let galley = painter.layout_job(job);
+    let pos = egui::pos2(text_rect.center().x, text_rect.center().y - galley.size().y / 2.0);
+    painter.galley(pos, galley, colour);
 }
 
 struct Job {
@@ -124,15 +205,48 @@ pub struct App {
     /// to finish before it flashes.
     flash_requested: bool,
 
-    // -- Drop Pad and single instance --------------------------------------
-    /// The window is the small always-on-top pad.
-    pad: bool,
-    /// The pad still has to be moved to its saved spot (first frame).
-    pad_unplaced: bool,
-    /// Where the full window was before it shrank to the pad, in points.
-    full_pos: Option<egui::Pos2>,
+    /// The file the status box last spoke about. Loading another one clears
+    /// a PASS/FAIL, so it never looks as if the new file was flashed.
+    file_shown: String,
+
+    // -- tray, Drop Pad and single instance ---------------------------------
     /// Files handed over by later launches of dropflash.
     listener: Option<instance::Listener>,
+    /// The tray icon, if the shell took it (Windows only).
+    tray: Option<tray::Tray>,
+    tray_rx: mpsc::Receiver<tray::Event>,
+    /// A double-click starts with a click: ignore clicks until then.
+    ignore_click_until: Instant,
+    /// The main window is on screen (false: hidden in the tray).
+    main_visible: bool,
+    /// The user asked to quit (tray menu): don't close to the tray.
+    quitting: bool,
+    tray_hint_shown: bool,
+    icon: Arc<egui::IconData>,
+    /// The pad is open (its own small always-on-top window).
+    pad_open: bool,
+    /// Where to move the pad once its window exists, in physical pixels.
+    pad_place: Option<(i32, i32)>,
+    /// The pad's first position, in points (a guess until it is moved there).
+    pad_guess: egui::Pos2,
+    /// Give the pad focus once it exists.
+    pad_focus: bool,
+    /// The pad came up because a drag reached the tray icon: close it again if
+    /// the drag ends without a drop on it. Holds when the button came up.
+    pad_peek: bool,
+    peek_released: Option<Instant>,
+    /// A file was dropped on the pad with "flash on drop" off: the pad offers
+    /// a Flash button.
+    pad_confirm: bool,
+    /// When the window was last put back to a usable size.
+    last_size_fix: Instant,
+
+    // -- update check --------------------------------------------------------
+    next_update_check: Instant,
+    update_rx: Option<mpsc::Receiver<Option<String>>>,
+    /// The newest release GitHub reported, once a check has worked.
+    latest_release: Option<String>,
+    update_failed: bool,
 
     // -- programming log ---------------------------------------------------
     /// Not saved in the settings: it changes with every board.
@@ -155,7 +269,6 @@ impl App {
         cc: &eframe::CreationContext<'_>,
         file_arg: Option<PathBuf>,
         force_auto: bool,
-        start_pad: bool,
         listener: Option<instance::Listener>,
     ) -> Self {
         crate::theme::apply(&cc.egui_ctx);
@@ -163,6 +276,14 @@ impl App {
             let ctx = cc.egui_ctx.clone();
             l.set_waker(move || ctx.request_repaint());
         }
+        let (tray_tx, tray_rx) = mpsc::channel();
+        let tray = {
+            let ctx = cc.egui_ctx.clone();
+            tray::Tray::start(&title_base(), move |e| {
+                let _ = tray_tx.send(e);
+                ctx.request_repaint();
+            })
+        };
         let s = Settings::load();
         let cli = resolve_cli(&s);
         let loaders = cli.as_deref().map(cli::list_external_loaders).unwrap_or_default();
@@ -200,10 +321,27 @@ impl App {
             identify_cut_short: false,
             identify_at_start: true,
             flash_requested: false,
-            pad: start_pad,
-            pad_unplaced: start_pad,
-            full_pos: None,
+            file_shown: String::new(),
             listener,
+            tray,
+            tray_rx,
+            ignore_click_until: Instant::now(),
+            main_visible: true,
+            quitting: false,
+            tray_hint_shown: false,
+            icon: Arc::new(icon()),
+            pad_open: false,
+            pad_place: None,
+            pad_guess: egui::Pos2::ZERO,
+            pad_focus: false,
+            pad_peek: false,
+            peek_released: None,
+            pad_confirm: false,
+            last_size_fix: Instant::now(),
+            next_update_check: Instant::now() + Duration::from_secs(15),
+            update_rx: None,
+            latest_release: None,
+            update_failed: false,
             board_sn: String::new(),
             pc_name: proglog::pc_name(),
             hashes: proglog::HashCache::default(),
@@ -214,6 +352,7 @@ impl App {
             seen: HashMap::new(),
             was_focused: true,
         };
+        app.file_shown = app.file.clone();
 
         if app.cli.is_none() {
             app.log.push(
@@ -263,7 +402,8 @@ impl App {
             return;
         }
         // A UID read belongs to the flash before it: keep its result showing.
-        if !matches!(kind, JobKind::ListProbes | JobKind::ReadUid(_)) {
+        // Scans and Identify neither pass nor fail, so they leave it too.
+        if !matches!(kind, JobKind::ListProbes | JobKind::ReadUid(_) | JobKind::Identify(_)) {
             self.outcome = None;
             self.s.save();
         }
@@ -311,6 +451,10 @@ impl App {
             let d = parse::parse_device_info(&out);
             if d.device_id.is_some() {
                 self.set_device(d);
+            } else if parse::target_summary(&out).is_some() {
+                // The probe answered but no chip did (0 V, nothing on SWD):
+                // the old device line would be stale.
+                self.device = None;
             }
             if let (Some(sn), Some(t)) = (self.selected_probe().map(|p| p.serial.clone()), parse::target_summary(&out)) {
                 self.seen.insert(sn, t);
@@ -391,6 +535,12 @@ impl App {
                     let d = parse::parse_device_info(&out);
                     if d.device_id.is_some() {
                         self.set_device(d);
+                    } else {
+                        // No chip answered: drop the old name and voltage
+                        // rather than keep showing them, and the result
+                        // that was about that chip.
+                        self.device = None;
+                        self.outcome = None;
                     }
                 }
                 if code.is_none() && !cut_short {
@@ -673,89 +823,277 @@ impl App {
         }
     }
 
-    /// A file dropped on the window or pad, or handed over by a later launch.
-    /// `flash`: flash it now (per the settings); otherwise load it and show
-    /// the full window.
-    fn open_file(&mut self, path: PathBuf, flash: bool, ctx: &egui::Context) {
+    /// A file dropped on the window or the pad, or handed over by a later
+    /// launch. `flash`: flash it now (per the settings); otherwise just load
+    /// it (the pad then offers a Flash button).
+    fn open_file(&mut self, path: PathBuf, flash: bool, src: Source, ctx: &egui::Context) {
         self.file = path.display().to_string();
+        // A new file: whatever the status box said was about the old one.
+        self.file_shown = self.file.clone();
+        if !self.busy() {
+            self.outcome = None;
+        }
         self.tab = Tab::Flash;
+        self.pad_confirm = false;
+        if src == Source::Pad {
+            self.pad_peek = false;
+        }
         if !flash {
-            self.set_pad(false, ctx);
+            match src {
+                Source::Pad => self.pad_confirm = true,
+                Source::Window => {}
+                Source::Launch => self.show_main(ctx),
+            }
             return;
+        }
+        // Results show in the main window if it's up, else on the pad.
+        if src == Source::Launch && !self.main_visible {
+            if self.tray.is_some() {
+                self.open_pad(false, ctx);
+            } else {
+                self.show_main(ctx);
+            }
         }
         match self.job.as_ref().map(|j| &j.kind) {
             // A scan or Identify is quick (and often just started because the
-            // pad got focus): flash when it's done.
+            // pad opened): flash when it's done.
             None | Some(JobKind::ListProbes | JobKind::Identify(_)) => {
                 self.flash_requested = true;
                 ctx.request_repaint();
             }
             Some(k) => {
-                self.log.push(format!(
-                    "{} is still running: {} is loaded but not flashed.",
-                    k.label(),
-                    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
-                ));
-                self.set_pad(false, ctx);
+                let name = file_name(&self.file);
+                self.log.push(format!("{} is still running: {name} is loaded but not flashed.", k.label()));
+                self.pad_confirm = src == Source::Pad;
             }
         }
     }
 
-    // -- Drop Pad --------------------------------------------------------------
+    // -- main window, tray and Drop Pad -------------------------------------
 
-    /// Switch between the full window and the pad. One window throughout, so
-    /// it keeps one taskbar button: clicking that hides and shows the pad.
-    fn set_pad(&mut self, on: bool, ctx: &egui::Context) {
+    fn show_main(&mut self, ctx: &egui::Context) {
         use egui::ViewportCommand as C;
-        if self.pad == on {
+        let root = egui::ViewportId::ROOT;
+        ctx.send_viewport_cmd_to(root, C::Visible(true));
+        ctx.send_viewport_cmd_to(root, C::Minimized(false));
+        ctx.send_viewport_cmd_to(root, C::Focus);
+        if !self.main_visible {
+            self.main_visible = true;
+            // Back from the tray counts as coming into focus: rescan.
+            self.was_focused = false;
+        }
+        ctx.request_repaint();
+    }
+
+    /// Close the main window to the tray (dropflash keeps running).
+    fn hide_main(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
+        self.main_visible = false;
+        self.s.save();
+        if !std::mem::take(&mut self.tray_hint_shown)
+            && let Some(t) = &self.tray
+        {
+            t.notify(
+                "dropflash is still running",
+                if self.s.drop_pad {
+                    "Click the tray icon for the Drop Pad, double-click for the window. Quit is on its right-click menu."
+                } else {
+                    "Click the tray icon to open it again. Quit is on its right-click menu."
+                },
+            );
+        }
+        self.tray_hint_shown = true;
+    }
+
+    /// Open the Drop Pad by the tray icon. `focus`: take the keyboard focus
+    /// (a click); a drag passing over the icon must not.
+    fn open_pad(&mut self, focus: bool, ctx: &egui::Context) {
+        self.pad_focus |= focus;
+        if self.pad_open {
             return;
         }
-        self.pad = on;
-        let outer = ctx.input(|i| i.viewport().outer_rect);
-        if on {
-            self.full_pos = outer.map(|r| r.min);
-            let size = egui::Vec2::from(settings::PAD_SIZE);
-            ctx.send_viewport_cmd(C::Maximized(false));
-            ctx.send_viewport_cmd(C::Decorations(false));
-            ctx.send_viewport_cmd(C::Resizable(false));
-            ctx.send_viewport_cmd(C::MinInnerSize(size));
-            ctx.send_viewport_cmd(C::InnerSize(size));
-            ctx.send_viewport_cmd(C::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-            self.pad_unplaced = true;
-        } else {
-            let size = egui::Vec2::from(self.s.window_size());
-            ctx.send_viewport_cmd(C::WindowLevel(egui::WindowLevel::Normal));
-            ctx.send_viewport_cmd(C::Decorations(true));
-            ctx.send_viewport_cmd(C::Resizable(true));
-            ctx.send_viewport_cmd(C::MinInnerSize(settings::MIN_WINDOW.into()));
-            ctx.send_viewport_cmd(C::InnerSize(size));
-            // Back where it was, or grown from the pad's corner, kept on screen.
-            let from = self.full_pos.or(outer.map(|r| r.min));
-            if let Some(p) = fit_on_screen(ctx, from, size) {
-                ctx.send_viewport_cmd(C::OuterPosition(p));
-            }
-            if self.s.window_maximized {
-                ctx.send_viewport_cmd(C::Maximized(true));
-            }
-            ctx.send_viewport_cmd(C::Focus);
+        self.pad_open = true;
+        self.pad_peek = false;
+        self.peek_released = None;
+        self.place_pad(ctx);
+        // With the main window hidden, nothing runs the ui that opens the
+        // pad's window: ask for one pass anyway.
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_repaint();
+        // Opening the pad is like focusing the window: see what's plugged in.
+        if !self.busy() && self.cli.is_some() && !self.pick_probe && self.identify_queue.is_empty() {
+            self.start(JobKind::ListProbes, cli::args_list_probes(), ctx);
         }
     }
 
-    /// Move the pad to its saved spot (or a default one) once the window
-    /// exists and its scale is known.
+    #[cfg(windows)]
     fn place_pad(&mut self, ctx: &egui::Context) {
-        if !std::mem::take(&mut self.pad_unplaced) {
+        let anchor = self.tray.as_ref().and_then(tray::Tray::icon_rect);
+        let (x, y) = crate::win::spot_near(anchor, (settings::PAD_SIZE[0], settings::PAD_SIZE[1]));
+        let ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0);
+        self.pad_guess = egui::pos2(x as f32 / ppp, y as f32 / ppp);
+        self.pad_place = Some((x, y));
+    }
+
+    #[cfg(not(windows))]
+    fn place_pad(&mut self, _ctx: &egui::Context) {
+        self.pad_guess = egui::pos2(100.0, 100.0);
+    }
+
+    fn close_pad(&mut self) {
+        self.pad_open = false;
+        self.pad_peek = false;
+        self.pad_confirm = false;
+        self.pad_place = None;
+    }
+
+    fn toggle_pad(&mut self, ctx: &egui::Context) {
+        if self.pad_open {
+            self.close_pad();
+        } else {
+            self.open_pad(true, ctx);
+        }
+    }
+
+    fn on_tray(&mut self, e: tray::Event, ctx: &egui::Context) {
+        use tray::Event as E;
+        match e {
+            E::Click if Instant::now() < self.ignore_click_until => {}
+            E::Click if self.s.drop_pad => self.toggle_pad(ctx),
+            E::Click | E::Open => self.show_main(ctx),
+            E::DoubleClick => {
+                self.ignore_click_until = Instant::now() + Duration::from_millis(600);
+                self.close_pad();
+                self.show_main(ctx);
+            }
+            E::DragHover if self.s.drop_pad => {
+                if !self.pad_open {
+                    self.open_pad(false, ctx);
+                    self.pad_peek = true;
+                }
+            }
+            E::DragHover => self.show_main(ctx),
+            E::TogglePad => self.toggle_pad(ctx),
+            E::OpenUpdate => {
+                if let Some(v) = self.update_available() {
+                    open_url(&update::release_url(&v));
+                }
+            }
+            E::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Keep the tray's tooltip and menu in step with the app.
+    fn sync_tray(&self) {
+        let Some(t) = &self.tray else { return };
+        let status = match (&self.job, &self.outcome) {
+            (Some(j), _) => match j.progress {
+                Some(p) => format!("{}… {:.0}%", j.kind.label(), p * 100.0),
+                None => format!("{}…", j.kind.label()),
+            },
+            (None, Some(o)) => o.text.clone(),
+            _ => String::new(),
+        };
+        let tip = if status.is_empty() { title_base() } else { format!("{}\n{status}", title_base()) };
+        t.set_state(&tray::State { tip, pad_open: self.pad_open, update: self.update_available() });
+    }
+
+    /// The pad that came up for a drag over the tray icon goes away again
+    /// if the drag ends somewhere else.
+    fn watch_peek(&mut self, ctx: &egui::Context) {
+        if !self.pad_peek {
             return;
         }
-        let size = egui::Vec2::from(settings::PAD_SIZE);
-        let want = self
-            .s
-            .pad_pos
-            .filter(|p| p.iter().all(|v| v.is_finite()))
-            .map(egui::Pos2::from)
-            .or(self.full_pos);
-        if let Some(p) = fit_on_screen(ctx, want, size) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(p));
+        if mouse_down() {
+            self.peek_released = None;
+        } else {
+            let at = *self.peek_released.get_or_insert_with(Instant::now);
+            // The drop itself arrives just after the button comes up.
+            if at.elapsed() > Duration::from_millis(700) {
+                self.close_pad();
+                return;
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
+    /// After some remote-desktop reconnects Windows leaves the window shrunk
+    /// to a sliver. Put it back to its saved size, on screen.
+    fn guard_window_size(&mut self, ctx: &egui::Context) {
+        if !self.main_visible || self.last_size_fix.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        let (inner, minimized, maximized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect, v.minimized, v.maximized)
+        });
+        if minimized == Some(true) || maximized == Some(true) {
+            return;
+        }
+        let Some(r) = inner else { return };
+        let [mw, mh] = settings::MIN_WINDOW;
+        if r.width() >= mw - 8.0 && r.height() >= mh - 8.0 {
+            return;
+        }
+        self.last_size_fix = Instant::now();
+        use egui::ViewportCommand as C;
+        let size = egui::Vec2::from(self.s.window_size());
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, C::MinInnerSize(settings::MIN_WINDOW.into()));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, C::InnerSize(size));
+        let pos = ctx.input(|i| i.viewport().outer_rect).map(|o| o.min);
+        if let Some(p) = fit_on_screen(ctx, pos, size) {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, C::OuterPosition(p));
+        }
+        self.log.push(format!(
+            "The window had shrunk to {:.0}×{:.0}; put it back to {:.0}×{:.0}.",
+            r.width(),
+            r.height(),
+            size.x,
+            size.y
+        ));
+    }
+
+    // -- update check --------------------------------------------------------
+
+    fn update_available(&self) -> Option<String> {
+        self.latest_release.clone().filter(|v| self.s.check_updates && update::is_newer(v, VERSION))
+    }
+
+    fn check_for_update(&mut self, ctx: &egui::Context) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::latest());
+            ctx.request_repaint();
+        });
+        self.update_rx = Some(rx);
+        self.next_update_check = Instant::now() + Duration::from_secs(24 * 60 * 60);
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.update_rx
+            && let Ok(r) = rx.try_recv()
+        {
+            self.update_rx = None;
+            self.update_failed = r.is_none();
+            if r.is_some() {
+                self.latest_release = r;
+            }
+        }
+        if !self.s.check_updates {
+            return;
+        }
+        let now = Instant::now();
+        if now >= self.next_update_check {
+            self.check_for_update(ctx);
+        } else {
+            ctx.request_repaint_after(self.next_update_check - now);
         }
     }
 
@@ -843,8 +1181,59 @@ fn open_folder(dir: &std::path::Path) {
     let _ = std::process::Command::new(cmd).arg(dir).spawn();
 }
 
+/// Open a web link in the default browser.
+fn open_url(url: &str) {
+    #[cfg(windows)]
+    crate::win::open_url(url);
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+/// Is a mouse button held down (anywhere)? Always false off Windows.
+fn mouse_down() -> bool {
+    #[cfg(windows)]
+    return crate::win::mouse_down();
+    #[cfg(not(windows))]
+    false
+}
+
+fn file_name(path: &str) -> String {
+    PathBuf::from(path.trim().trim_matches('"'))
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
 /// The log always keeps at least this much height under the tab content.
 const LOG_MIN_HEIGHT: f32 = 150.0;
+/// The tab content's fixed height, whichever tab is showing (it scrolls if
+/// it needs more), so the log below never jumps about.
+const TAB_HEIGHT: f32 = 300.0;
+/// The status box (and the Flash button beside it) never changes size.
+const STATUS_HEIGHT: f32 = 64.0;
+
+/// A changelog line without its Markdown: `**bold**`, `` `code` `` and
+/// `[text](link)` become plain text.
+fn plain_markdown(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find("](").and_then(|mid| after[mid..].find(')').map(|close| (mid, mid + close))) {
+            Some((mid, close)) => {
+                out.push_str(&after[..mid]);
+                rest = &after[close + 1..];
+            }
+            None => {
+                out.push('[');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("**", "").replace('`', "")
+}
 
 
 const BLOCKED_HELP: &str = "The CLI saw this ST-LINK but could not open it (DEV_CONNECT_ERR), so it could not read its serial number. Usually another program has it open: the CubeProgrammer GUI, CubeIDE or its VS Code extension, a debugger, or a data-logging tool. Close that program, then Refresh (or switch back to this window). Otherwise its firmware may need updating with STLinkUpgrade.";
@@ -862,17 +1251,31 @@ fn resolve_cli(s: &Settings) -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 impl eframe::App for App {
-    /// Runs before every frame, and also while the window is minimized, so
-    /// jobs and files handed over by later launches go on in the background.
+    /// Runs before every frame, and also while the window is hidden in the
+    /// tray or minimized, so jobs, tray clicks and files handed over by later
+    /// launches go on in the background.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
 
+        while let Ok(e) = self.tray_rx.try_recv() {
+            self.on_tray(e, ctx);
+        }
+
         while let Some(req) = self.listener.as_ref().and_then(instance::Listener::try_recv) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            if let Some(f) = req.file {
-                self.open_file(f, req.auto || self.s.flash_on_launch, ctx);
+            match req.file {
+                Some(f) => self.open_file(f, req.auto || self.s.flash_on_launch, Source::Launch, ctx),
+                None => self.show_main(ctx),
             }
+        }
+
+        // Closing the window keeps dropflash in the tray, unless asked to quit.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.tray.is_some()
+            && self.s.close_to_tray
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_main(ctx);
         }
 
         if let Some(addr) = self.pending_uid
@@ -882,10 +1285,10 @@ impl eframe::App for App {
             self.start_uid_read(addr, ctx);
         }
         if !self.pending_rows.is_empty() {
-            if self.last_log_retry.elapsed() > std::time::Duration::from_secs(3) {
+            if self.last_log_retry.elapsed() > Duration::from_secs(3) {
                 self.flush_log();
             }
-            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            ctx.request_repaint_after(Duration::from_secs(3));
         }
 
         if !self.identify_queue.is_empty() && !self.busy() {
@@ -901,11 +1304,15 @@ impl eframe::App for App {
             self.auto_flash_now(ctx);
         }
 
-        // Choosing a probe needs the full window.
-        if self.pick_probe && self.pad {
-            self.set_pad(false, ctx);
+        // Choosing a probe needs the main window.
+        if self.pick_probe && !self.main_visible {
+            self.show_main(ctx);
         }
 
+        self.watch_peek(ctx);
+        self.guard_window_size(ctx);
+        self.poll_update(ctx);
+        self.sync_tray();
         self.title(ctx);
     }
 
@@ -913,7 +1320,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
 
         // Rescan probes when the window comes back into focus.
-        let focused = ctx.input(|i| i.focused);
+        let focused = self.main_visible && ctx.input(|i| i.focused);
         if focused && !self.was_focused && !self.busy() && self.cli.is_some() && !self.pick_probe
             && self.identify_queue.is_empty()
         {
@@ -925,42 +1332,70 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(p) = dropped.into_iter().next() {
-            self.open_file(p, self.s.flash_on_drop, &ctx);
+            self.open_file(p, self.s.flash_on_drop, Source::Window, &ctx);
+        }
+        // A file typed or browsed to: the old PASS/FAIL isn't about it.
+        if self.file != self.file_shown {
+            self.file_shown = self.file.clone();
+            if !self.busy() {
+                self.outcome = None;
+            }
         }
 
-        self.track_window_size(&ctx);
-
-        if self.pad {
-            self.pad_ui(ui, &ctx);
-            return;
+        if self.main_visible {
+            self.track_window_size(&ctx);
+        }
+        if self.pad_open {
+            self.show_pad(&ctx);
         }
 
         egui::Panel::top("conn").show(ui, |ui| self.connection_ui(ui, &ctx));
         egui::CentralPanel::default().show(ui, |ui| {
+            let update = self.update_available().is_some();
             ui.horizontal(|ui| {
                 for (t, name) in [
                     (Tab::Flash, "Flash"),
                     (Tab::Read, "Read"),
                     (Tab::Tools, "Erase / Reset"),
                     (Tab::OptionBytes, "Option bytes"),
-                    (Tab::Settings, "Settings"),
+                    (Tab::Settings, if update { "Settings ●" } else { "Settings" }),
                 ] {
-                    ui.selectable_value(&mut self.tab, t, name);
+                    let r = ui.selectable_value(&mut self.tab, t, name);
+                    if t == Tab::Settings && update {
+                        r.on_hover_text("A newer version is out: see About, under Settings");
+                    }
                 }
             });
             ui.separator();
-            self.outcome_ui(ui);
-            match self.tab {
-                Tab::Flash => self.flash_ui(ui, &ctx),
-                Tab::Read => self.read_ui(ui, &ctx),
-                Tab::Tools => self.tools_ui(ui, &ctx),
-                Tab::OptionBytes => self.ob_ui(ui, &ctx),
-                Tab::Settings => self.settings_ui(ui, &ctx),
-            }
-            // The log takes all the space left under the tab.
-            ui.add_space(8.0);
+            self.status_row(ui, &ctx);
+            ui.add_space(6.0);
+
+            // The tab content gets the same height on every tab, so the log
+            // below stays put. It scrolls if it needs more.
+            let room = ui.available_height() - LOG_MIN_HEIGHT - 24.0;
+            let top_h = TAB_HEIGHT.min(room).max(80.0);
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(egui::vec2(width, top_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_min_size(egui::vec2(width, top_h));
+                egui::ScrollArea::vertical()
+                    .id_salt(("tab", self.tab as u8))
+                    .auto_shrink([false, false])
+                    .max_height(top_h)
+                    .show(ui, |ui| match self.tab {
+                        Tab::Flash => self.flash_ui(ui),
+                        Tab::Read => self.read_ui(ui, &ctx),
+                        Tab::Tools => self.tools_ui(ui, &ctx),
+                        Tab::OptionBytes => self.ob_ui(ui, &ctx),
+                        Tab::Settings => self.settings_ui(ui, &ctx),
+                    });
+            });
             ui.separator();
-            self.log_ui(ui);
+            // Settings has no use for the log: About and the changelog go there.
+            if self.tab == Tab::Settings {
+                self.about_ui(ui, &ctx);
+            } else {
+                self.log_ui(ui);
+            }
         });
 
         self.modals(&ctx);
@@ -986,21 +1421,11 @@ impl App {
     /// exit). While maximized or minimized only the flag is kept, so the
     /// normal size survives.
     fn track_window_size(&mut self, ctx: &egui::Context) {
-        let (rect, outer, maximized, minimized) = ctx.input(|i| {
+        let (rect, maximized, minimized) = ctx.input(|i| {
             let v = i.viewport();
-            (v.inner_rect, v.outer_rect, v.maximized, v.minimized)
+            (v.inner_rect, v.maximized, v.minimized)
         });
         if minimized == Some(true) {
-            return;
-        }
-        if self.pad {
-            // The pad keeps its own spot; the full window's size stays as is.
-            // Only once it has been placed, or the OS default would be saved.
-            if !self.pad_unplaced
-                && let Some(r) = outer
-            {
-                self.s.pad_pos = Some([r.min.x, r.min.y]);
-            }
             return;
         }
         if let Some(m) = maximized {
@@ -1016,12 +1441,13 @@ impl App {
     }
 
     fn title(&self, ctx: &egui::Context) {
+        let base = title_base();
         let t = match (&self.job, &self.outcome) {
-            (Some(j), _) => format!("dropflash: {}…", j.kind.label()),
-            (None, Some(o)) => format!("dropflash: {}", o.text),
-            _ => "dropflash".into(),
+            (Some(j), _) => format!("{base}: {}…", j.kind.label()),
+            (None, Some(o)) => format!("{base}: {}", o.text),
+            _ => base,
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(t));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Title(t));
     }
 
     fn connection_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1075,14 +1501,6 @@ impl App {
             {
                 self.start(JobKind::Connect, cli::args_connect(&self.connection()), ctx);
             }
-            if self.s.drop_pad
-                && ui
-                    .button("Pad")
-                    .on_hover_text("Shrink to the Drop Pad: a small always-on-top drop target")
-                    .clicked()
-            {
-                self.set_pad(true, ctx);
-            }
         });
 
         ui.horizontal_wrapped(|ui| {
@@ -1120,8 +1538,11 @@ impl App {
             .on_hover_text("SWD/JTAG clock in kHz. 0 lets the CLI choose.");
         });
 
+        let seen = self.selected_probe().and_then(|p| self.seen.get(&p.serial));
         if let Some(d) = &self.device {
             ui.label(RichText::new(d.summary()).strong());
+        } else if let Some(t) = seen.filter(|t| t.starts_with("no target")) {
+            ui.label(RichText::new(format!("{t}: check the target's power and SWD wiring")).color(AMBER));
         } else if self.selected_probe().is_none() && self.probes.len() > 1 && !self.seen.is_empty() {
             ui.weak("Choose an ST-LINK: the Probe list shows the target each one is wired to.");
         } else {
@@ -1130,24 +1551,72 @@ impl App {
         ui.add_space(4.0);
     }
 
-    /// The Drop Pad: a header (drag to move), the probe it will use, and a
-    /// drop zone that shows what's happening. Double-click or Open for the
-    /// full window.
-    fn pad_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.place_pad(ctx);
+    /// The Drop Pad: its own small borderless always-on-top window with no
+    /// taskbar button, opened by the tray icon.
+    fn show_pad(&mut self, ctx: &egui::Context) {
+        let builder = egui::ViewportBuilder::default()
+            .with_title(PAD_TITLE)
+            .with_inner_size(settings::PAD_SIZE)
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_drag_and_drop(true)
+            .with_active(false)
+            .with_position(self.pad_guess)
+            .with_icon(self.icon.clone());
+        let id = egui::ViewportId::from_hash_of(PAD_TITLE);
+        ctx.show_viewport_immediate(id, builder, |ui, _| self.pad_ui(ui));
+        // Its first position is a guess in points; this puts it exactly by
+        // the tray icon, in pixels, whatever the monitor's scaling.
+        #[cfg(windows)]
+        if let Some((x, y)) = self.pad_place
+            && crate::win::move_own_window(PAD_TITLE, x, y)
+        {
+            self.pad_place = None;
+        }
+        if self.pad_open && std::mem::take(&mut self.pad_focus) {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+        }
+    }
+
+    /// The pad's contents: a header (the probe it will use, Open, close) and a
+    /// drop zone that shows what's happening. Drag anywhere to move it;
+    /// double-click for the main window.
+    fn pad_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+            self.close_pad();
+            return;
+        }
+        let dropped: Vec<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if let Some(p) = dropped.into_iter().next() {
+            self.open_file(p, self.s.flash_on_drop, Source::Pad, &ctx);
+        }
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        let mut expand = false;
+        if hovering {
+            // The drag reached the pad: it stays.
+            self.pad_peek = false;
+        }
+        let (mut open_main, mut close, mut flash) = (false, false, false);
         let frame = egui::Frame::new().fill(ON_COLOUR).inner_margin(8.0).stroke(egui::Stroke::new(1.0, CURRENT));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            // The whole pad moves it (it has no title bar). Widgets added
+            // after this sit on top of it and keep their own clicks.
+            let bg = ui.interact(ui.max_rect(), egui::Id::unique("pad_bg"), egui::Sense::click_and_drag());
+            if bg.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            open_main |= bg.double_clicked();
+
             ui.horizontal(|ui| {
-                ui.label(RichText::new("dropflash").strong().color(PURPLE));
+                ui.label(RichText::new("dropflash").strong().color(PURPLE))
+                    .on_hover_text(format!("dropflash {VERSION}"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("×").on_hover_text("Quit dropflash").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    if ui.small_button("Open").on_hover_text("Show the full window").clicked() {
-                        expand = true;
-                    }
+                    close |= ui.small_button("×").on_hover_text("Hide the pad (dropflash stays in the tray)").clicked();
+                    open_main |= ui.small_button("Open").on_hover_text("Open the main window").clicked();
                     // What a drop will use, on the rest of the line.
                     let probe = match (self.selected_probe(), self.probes.len()) {
                         (Some(p), _) => self.seen.get(&p.serial).cloned().unwrap_or_else(|| p.label()),
@@ -1159,76 +1628,123 @@ impl App {
             });
             ui.add_space(4.0);
 
-            // The zone also moves the window, which has no title bar.
             let (rect, zone) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
             if zone.drag_started() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
-            if zone.double_clicked() {
-                expand = true;
-            }
-            let painter = ui.painter_at(rect);
-            let (fill, text, text_colour) = if hovering {
+            open_main |= zone.double_clicked();
+            let confirm = self.pad_confirm && !self.busy() && !hovering;
+            let (fill, text, colour) = if hovering {
                 (PURPLE, if self.s.flash_on_drop { "Drop to flash" } else { "Drop to load" }.to_string(), ON_COLOUR)
-            } else if let Some(j) = &self.job {
-                let pct = j.progress.map(|p| format!(" {:.0}%", p * 100.0)).unwrap_or_default();
-                (CURRENT, format!("{}…{pct}", j.kind.label()), FG)
-            } else if let Some(o) = &self.outcome {
-                (if o.ok { GREEN } else { RED }, o.text.clone(), ON_COLOUR)
+            } else if self.pick_probe {
+                (CURRENT, "Choose an ST-LINK in the main window".to_string(), FG)
+            } else if confirm {
+                (CURRENT, format!("Loaded {}", file_name(&self.file)), FG)
             } else {
                 let what = if self.s.flash_on_drop { "flash" } else { "load" };
-                (BG_DARK, format!("Drop a .hex or .elf here to {what} it"), COMMENT)
+                self.status_look(format!("Drop a .hex or .elf here to {what} it"))
             };
-            painter.rect_filled(rect, 6.0, fill);
-            if let Some(p) = self.job.as_ref().and_then(|j| j.progress) {
-                let mut bar = rect.shrink(6.0);
-                bar.set_top(bar.bottom() - 6.0);
-                painter.rect_filled(bar, 3.0, BG_DARK);
-                bar.set_width(bar.width() * p.clamp(0.0, 1.0));
-                painter.rect_filled(bar, 3.0, PURPLE);
-            }
-            if self.job.is_some() && !hovering {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
-            }
-            let galley = painter.layout(
-                text,
-                egui::FontId::proportional(16.0),
-                text_colour,
-                rect.width() - 16.0,
+            let text_rect = if confirm { rect.with_max_y(rect.center().y + 4.0) } else { rect };
+            paint_status(
+                ui,
+                rect,
+                text_rect,
+                fill,
+                &text,
+                colour,
+                if hovering { None } else { self.shown_job().and_then(|j| j.progress) },
+                16.0,
             );
-            painter.galley(rect.center() - galley.size() / 2.0, galley, text_colour);
-            zone.on_hover_text("Drag to move. Double-click to open the full window.");
-        });
-        if expand {
-            self.set_pad(false, ctx);
-        }
-    }
-
-    fn outcome_ui(&self, ui: &mut egui::Ui) {
-        if let Some(j) = &self.job {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(format!("{}…", j.kind.label()));
-            });
-            if let Some(p) = j.progress {
-                ui.add(egui::ProgressBar::new(p).show_percentage());
+            if confirm {
+                let b = egui::Rect::from_center_size(rect.center() + egui::vec2(0.0, 22.0), egui::vec2(150.0, 32.0));
+                let btn = egui::Button::new(RichText::new("Flash").size(18.0).strong().color(ON_COLOUR)).fill(PURPLE);
+                flash |= ui.put(b, btn).clicked();
             }
-            ui.add_space(6.0);
-        } else if let Some(o) = &self.outcome {
-            let color = if o.ok { GREEN } else { RED };
-            egui::Frame::new()
-                .fill(color)
-                .corner_radius(6.0)
-                .inner_margin(10.0)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(&o.text).size(20.0).strong().color(ON_COLOUR));
-                });
-            ui.add_space(6.0);
+            zone.on_hover_text("Drag to move. Double-click to open the main window.");
+        });
+        if self.job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if flash {
+            self.pad_confirm = false;
+            self.flash_requested = true;
+        }
+        if open_main {
+            self.close_pad();
+            self.show_main(&ctx);
+        } else if close {
+            self.close_pad();
         }
     }
 
-    fn flash_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    /// The job the status box shows. Probe scans and Identify run in the
+    /// background (every time the window gets focus), so they don't replace
+    /// a PASS/FAIL that's still showing.
+    fn shown_job(&self) -> Option<&Job> {
+        self.job.as_ref().filter(|j| {
+            self.outcome.is_none() || !matches!(j.kind, JobKind::ListProbes | JobKind::Identify(_) | JobKind::ReadUid(_))
+        })
+    }
+
+    /// Fill, text and text colour for the status box: what's running, the
+    /// last result, or `idle`.
+    fn status_look(&self, idle: String) -> (Color32, String, Color32) {
+        if let Some(j) = self.shown_job() {
+            let what = match &j.kind {
+                JobKind::Flash => format!("Flashing {}", file_name(&self.file)),
+                k => k.doing().to_string(),
+            };
+            let pct = j.progress.map(|p| format!("  {:.0}%", p * 100.0)).unwrap_or_default();
+            (CURRENT, format!("{what}…{pct}"), FG)
+        } else if let Some(o) = &self.outcome {
+            (if o.ok { GREEN } else { RED }, o.text.clone(), ON_COLOUR)
+        } else {
+            (BG_DARK, idle, COMMENT)
+        }
+    }
+
+    /// The status box, the same size on every tab and in every state. On the
+    /// Flash tab the Flash button sits to its left.
+    fn status_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            if self.tab == Tab::Flash {
+                let btn = egui::Button::new(RichText::new("Flash").size(24.0).strong().color(ON_COLOUR))
+                    .fill(PURPLE)
+                    .min_size(egui::vec2(170.0, STATUS_HEIGHT));
+                if ui.add_enabled(!self.busy(), btn).clicked() {
+                    self.do_flash(ctx);
+                }
+            }
+            let idle = match self.tab {
+                Tab::Flash if self.file.trim().is_empty() => "Pick or drop a file, then press Flash".to_string(),
+                Tab::Flash => format!("Ready to flash {}", file_name(&self.file)),
+                _ => "Ready".to_string(),
+            };
+            let (fill, text, colour) = self.status_look(idle);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), STATUS_HEIGHT), egui::Sense::hover());
+            let progress = self.shown_job().and_then(|j| j.progress);
+            let text_rect = if self.job.is_some() { rect.with_max_x(rect.right() - 84.0) } else { rect };
+            paint_status(ui, rect, text_rect, fill, &text, colour, progress, 22.0);
+            if let Some(j) = &self.job {
+                let b = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-80.0, 8.0), egui::vec2(72.0, 24.0));
+                if ui.put(b, egui::Button::new(RichText::new("Cancel").color(RED))).clicked() {
+                    j.run.kill();
+                }
+                // A background scan while a result shows: say so quietly.
+                if self.shown_job().is_none() {
+                    ui.painter().text(
+                        rect.right_bottom() + egui::vec2(-8.0, -6.0),
+                        egui::Align2::RIGHT_BOTTOM,
+                        format!("{}…", j.kind.doing()),
+                        egui::FontId::proportional(12.0),
+                        ON_COLOUR,
+                    );
+                }
+            }
+        });
+    }
+
+    fn flash_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("File");
             ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(ui.available_width() - 90.0));
@@ -1241,7 +1757,7 @@ impl App {
                     self.file = p.display().to_string();
                 }
         });
-        ui.weak("Or drop a file on the window.");
+        ui.weak("Or drop a file on this window, or on the Drop Pad (click the tray icon).");
 
         let is_bin = cli::is_bin(&PathBuf::from(self.file.trim()));
         if is_bin {
@@ -1282,14 +1798,6 @@ impl App {
 
         ui.add_space(6.0);
         self.log_fields_ui(ui);
-
-        ui.add_space(10.0);
-        let btn = egui::Button::new(RichText::new("  Flash  ").size(22.0).strong().color(ON_COLOUR))
-            .fill(PURPLE)
-            .min_size(egui::vec2(180.0, 44.0));
-        if ui.add_enabled(!self.busy(), btn).clicked() {
-            self.do_flash(ctx);
-        }
     }
 
     /// The programming log's optional per-attempt fields, on the Flash tab.
@@ -1414,10 +1922,8 @@ impl App {
         }
         ui.add_space(6.0);
         let mut apply: Option<(String, String)> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("ob")
-            .max_height((ui.available_height() - LOG_MIN_HEIGHT - 40.0).max(120.0))
-            .show(ui, |ui| {
+        // The tab's own scroll area holds the table.
+        {
             egui::Grid::new("obgrid").striped(true).num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
                 let mut group = String::new();
                 for ob in &self.obs {
@@ -1437,7 +1943,7 @@ impl App {
                     ui.end_row();
                 }
             });
-        });
+        }
         if let Some((name, value)) = apply {
             self.confirm = Some(Confirm::ObWrite { name, value });
         }
@@ -1470,12 +1976,18 @@ impl App {
             &mut self.s.flash_on_launch,
             "Flash immediately when a file is dropped on the exe or a shortcut (also while dropflash is open)",
         );
-        ui.checkbox(&mut self.s.flash_on_drop, "Flash immediately when a file is dropped on this window or the pad");
-        ui.checkbox(&mut self.s.drop_pad, "Drop Pad: start as a small always-on-top drop target");
-        ui.weak(
-            "Click its taskbar button to hide or show it; drag a file over that button to bring it up. \
-             Open (or a double-click) gives the full window, and the Pad button next to Connect shrinks it back.",
+        ui.checkbox(
+            &mut self.s.flash_on_drop,
+            "Flash immediately when a file is dropped on this window or the Drop Pad (else the pad asks first)",
         );
+        if self.tray.is_some() {
+            ui.checkbox(&mut self.s.close_to_tray, "Close to tray: closing this window keeps dropflash running in the tray");
+            ui.checkbox(&mut self.s.drop_pad, "Clicking the tray icon shows the Drop Pad (otherwise it opens this window)");
+            ui.weak(
+                "The Drop Pad is a small always-on-top drop target by the tray icon. Dragging a file onto the \
+                 tray icon brings it up too. Double-click the icon for this window; Quit is on its right-click menu.",
+            );
+        }
         ui.add_space(8.0);
         ui.separator();
         ui.checkbox(&mut self.s.log_enabled, "Programming log: write a CSV row for every flash attempt");
@@ -1520,6 +2032,68 @@ impl App {
             }
         });
         ui.weak("Per-device corrections (flash size or base) go under [[overrides]] in the settings file.");
+    }
+
+    /// Under the Settings tab, where the log would be: version, links, the
+    /// update check and the changelog.
+    fn about_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("dropflash {VERSION}")).strong().size(18.0).color(PURPLE));
+            if ui.link("GitHub").on_hover_text(update::repo_url()).clicked() {
+                open_url(&update::repo_url());
+            }
+            if ui.link("Releases").on_hover_text(update::releases_url()).clicked() {
+                open_url(&update::releases_url());
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.s.check_updates, "Check for updates")
+                .on_hover_text("Asks GitHub for the latest release, 15 s after start and then once a day.");
+            if let Some(v) = self.update_available() {
+                if ui
+                    .button(RichText::new(format!("Update available: v{v} (open release page)")).color(GREEN))
+                    .clicked()
+                {
+                    open_url(&update::release_url(&v));
+                }
+            } else if self.update_rx.is_some() {
+                ui.spinner();
+                ui.weak("Checking…");
+            } else {
+                if let Some(v) = &self.latest_release {
+                    ui.weak(format!("Up to date (latest release: v{v})."));
+                } else if self.update_failed {
+                    ui.weak("Couldn't reach GitHub.");
+                }
+                if ui.small_button("Check now").clicked() {
+                    self.check_for_update(ctx);
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.strong("What's new");
+        egui::ScrollArea::vertical()
+            .id_salt("changelog")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // From the first version heading on; link references dropped.
+                let start = CHANGELOG.find("\n## ").map_or(0, |i| i + 1);
+                for line in CHANGELOG[start..].lines() {
+                    if line.starts_with('[') && line.contains("]: ") {
+                        continue;
+                    }
+                    if let Some(h) = line.strip_prefix("## ") {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(plain_markdown(h)).strong().size(16.0).color(PURPLE));
+                    } else if let Some(h) = line.strip_prefix("### ") {
+                        ui.label(RichText::new(plain_markdown(h)).strong());
+                    } else if let Some(item) = line.strip_prefix("- ") {
+                        ui.label(format!("•  {}", plain_markdown(item)));
+                    } else if !line.trim().is_empty() {
+                        ui.label(plain_markdown(line.trim()));
+                    }
+                }
+            });
     }
 
     fn log_ui(&mut self, ui: &mut egui::Ui) {
@@ -1704,5 +2278,15 @@ mod tests {
         // A single probe is unambiguous.
         assert_eq!(pick_probe_index(&probes(&["B"]), "A"), Some(0));
         assert_eq!(pick_probe_index(&[], "A"), None);
+    }
+
+    #[test]
+    fn changelog_lines_lose_markdown() {
+        assert_eq!(
+            plain_markdown("Programming log, as in [LOG_FORMAT.md](LOG_FORMAT.md), with **hashes** of `.hex`"),
+            "Programming log, as in LOG_FORMAT.md, with hashes of .hex"
+        );
+        assert_eq!(plain_markdown("[Unreleased]"), "[Unreleased]");
+        assert_eq!(plain_markdown("a [b] c"), "a [b] c");
     }
 }

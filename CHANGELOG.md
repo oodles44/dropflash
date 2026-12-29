@@ -6,13 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
-- Drop Pad (Settings): dropflash can start as a small always-on-top drop target. A dropped file flashes (pad turns green or red) or opens the full window with the file loaded, per "flash on drop". Click its taskbar button to hide or show it; Open and Pad switch between it and the full window. Its position is remembered and kept on screen.
-- One copy at a time: launching dropflash with a file while it's already open hands the file to the open copy, which comes to the front (even from minimized) and flashes or loads it. `DROPFLASH_MULTI=1` allows a second copy.
+- Tray icon. Closing the window keeps dropflash running there ("Close to tray", on by default). Double-click it for the window; right-click for Open, Drop Pad and Quit.
+- Drop Pad: click the tray icon and a small always-on-top drop target pops up beside it. A dropped file flashes (the pad turns green or red), or, with "flash on drop" off, the pad shows a Flash button. Dragging a file onto the tray icon brings the pad up too. Drag it anywhere to move it.
+- One copy at a time: launching dropflash with a file while it's already open hands the file to the open copy, which flashes or loads it (on the pad if the window is in the tray). `DROPFLASH_MULTI=1` allows a second copy.
+- The version is shown in the title bar and in a new About section on the Settings tab, with links, the changelog, and an update check: GitHub is asked for the latest release 15 s after startup and then daily, and a newer one marks the Settings tab and the tray menu. It can be turned off.
+- Fake CLI: `NOTARGET_FILE` makes connects see 0 V while that file exists.
 
 ### Changed
+- The Flash button and a fixed-size status box sit at the top of every tab. The box shows what's running (with progress), the last PASS or FAIL, or "Ready". The tab content above the log has a fixed height, so the layout no longer moves about between tabs and results.
+- Loading another file (drop, Browse, or typing) clears the PASS or FAIL, so it never looks as if the new file was flashed.
 - A file dropped while a probe scan or Identify is running now flashes when it finishes, instead of only being loaded.
-- While the window is minimized, finished jobs, the chip-UID read and the log row are handled straight away instead of when the window is next shown.
+- While the window is hidden or minimized, finished jobs, the chip-UID read and the log row are handled straight away.
 
+### Fixed
+- When Identify or a connect finds no target (0 V, nothing on SWD), the device line under the probe list no longer keeps showing the old chip and voltage. It says "no target" instead, and a result banner about the old chip is cleared.
+- A window left as a sliver after a remote-desktop reconnect is put back to its saved size. If Explorer restarts, the tray icon comes back.
 ## [0.1.1] - 2026-12-29
 
 ### Fixed

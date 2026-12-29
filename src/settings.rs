@@ -39,12 +39,13 @@ pub struct Settings {
     /// Window size in points (logical pixels), saved on exit.
     pub window_size: [f32; 2],
     pub window_maximized: bool,
-    /// Start as the Drop Pad (a small always-on-top drop target) and show the
-    /// Pad button that shrinks the window to it.
+    /// Clicking the tray icon (or dragging a file onto it) shows the Drop Pad,
+    /// a small always-on-top drop target. Off: it opens the main window.
     pub drop_pad: bool,
-    /// The pad's last position in points, saved on exit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pad_pos: Option<[f32; 2]>,
+    /// Closing the main window keeps dropflash running in the tray.
+    pub close_to_tray: bool,
+    /// Look for a newer release on GitHub at startup and once a day.
+    pub check_updates: bool,
     /// Per-device corrections for when the detected values are wrong.
     pub overrides: Vec<DeviceOverride>,
 }
@@ -95,8 +96,9 @@ impl Default for Settings {
             log_hw_setup: "probes".into(),
             window_size: DEFAULT_WINDOW,
             window_maximized: false,
-            drop_pad: false,
-            pad_pos: None,
+            drop_pad: true,
+            close_to_tray: true,
+            check_updates: true,
             overrides: Vec::new(),
         }
     }
@@ -202,17 +204,13 @@ mod tests {
         let s: Settings = toml::from_str("verify = false\n").unwrap();
         assert!(!s.verify);
         assert_eq!(s.window_size, DEFAULT_WINDOW);
-        assert!(!s.drop_pad);
-        assert_eq!(s.pad_pos, None);
+        assert!(s.drop_pad && s.close_to_tray && s.check_updates);
     }
 
     #[test]
-    fn pad_pos_round_trips() {
-        let mut s = Settings::default();
-        let text = toml::to_string_pretty(&s).unwrap();
-        assert!(!text.contains("pad_pos"));
-        s.pad_pos = Some([-1200.0, 40.5]);
-        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
-        assert_eq!(back.pad_pos, Some([-1200.0, 40.5]));
+    fn retired_pad_pos_still_loads() {
+        // 0.2 development builds saved pad_pos; it is ignored now.
+        let s: Settings = toml::from_str("drop_pad = false\npad_pos = [-590.0, 852.0]\n").unwrap();
+        assert!(!s.drop_pad);
     }
 }
