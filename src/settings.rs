@@ -39,12 +39,20 @@ pub struct Settings {
     /// Window size in points (logical pixels), saved on exit.
     pub window_size: [f32; 2],
     pub window_maximized: bool,
+    /// Start as the Drop Pad (a small always-on-top drop target) and show the
+    /// Pad button that shrinks the window to it.
+    pub drop_pad: bool,
+    /// The pad's last position in points, saved on exit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pad_pos: Option<[f32; 2]>,
     /// Per-device corrections for when the detected values are wrong.
     pub overrides: Vec<DeviceOverride>,
 }
 
 pub const DEFAULT_WINDOW: [f32; 2] = [950.0, 1140.0];
 pub const MIN_WINDOW: [f32; 2] = [560.0, 520.0];
+/// The Drop Pad's size in points.
+pub const PAD_SIZE: [f32; 2] = [300.0, 150.0];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -87,6 +95,8 @@ impl Default for Settings {
             log_hw_setup: "probes".into(),
             window_size: DEFAULT_WINDOW,
             window_maximized: false,
+            drop_pad: false,
+            pad_pos: None,
             overrides: Vec::new(),
         }
     }
@@ -192,5 +202,17 @@ mod tests {
         let s: Settings = toml::from_str("verify = false\n").unwrap();
         assert!(!s.verify);
         assert_eq!(s.window_size, DEFAULT_WINDOW);
+        assert!(!s.drop_pad);
+        assert_eq!(s.pad_pos, None);
+    }
+
+    #[test]
+    fn pad_pos_round_trips() {
+        let mut s = Settings::default();
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(!text.contains("pad_pos"));
+        s.pad_pos = Some([-1200.0, 40.5]);
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.pad_pos, Some([-1200.0, 40.5]));
     }
 }

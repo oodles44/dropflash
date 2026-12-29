@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Drop Pad (Settings): dropflash can start as a small always-on-top drop target. A dropped file flashes (pad turns green or red) or opens the full window with the file loaded, per "flash on drop". Click its taskbar button to hide or show it; Open and Pad switch between it and the full window. Its position is remembered and kept on screen.
+- One copy at a time: launching dropflash with a file while it's already open hands the file to the open copy, which comes to the front (even from minimized) and flashes or loads it. `DROPFLASH_MULTI=1` allows a second copy.
+
+### Changed
+- A file dropped while a probe scan or Identify is running now flashes when it finishes, instead of only being loaded.
+- While the window is minimized, finished jobs, the chip-UID read and the log row are handled straight away instead of when the window is next shown.
+
 ## [0.1.1] - 2026-12-29
 
 ### Fixed

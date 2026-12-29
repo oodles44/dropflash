@@ -12,20 +12,22 @@ Public at https://github.com/oodles44/dropflash (published 2026-12-29). Git iden
 
 New PC setup: install Rust (MSVC), plus VS Build Tools with "Desktop development with C++" (`link.exe` and the Windows SDK). Point the gitignored `.cargo/config.toml` `target-dir` at that PC's `%LOCALAPPDATA%\cargo-target\dropflash`. Settings are per PC and don't move with the repo.
 
-**Next patch (0.1.1):**
-- Done, not yet released: the Identify banner fix and the fake-CLI `sn=` fix (see CHANGELOG `[Unreleased]`).
+**Open items:**
+- 0.1.1 (Identify banner fix, fake-CLI `sn=` fix) was released 2026-12-29.
 - **Replace `docs/screenshot.png`** when a probe is attached: probe chosen, a file loaded, a finished flash. The current one comes from the fake CLI with no probe chosen.
 
-**Next minor (0.2): a quick way to drop a file without the full window.** What the user wants: drop a `.hex`/`.elf` and have it flash at once if `flash_on_drop` is on, or bring the full window forward with the file loaded if not.
-- **Not possible on Windows:** tray icons aren't drop targets (`Shell_NotifyIcon` has no drag-and-drop), and a pinned taskbar button doesn't hand a dropped file to the app. Hovering a dragged file over a *running* app's taskbar button does bring its window forward, so the drop can land in the window.
-- **Proposed: Drop Pad mode** (a setting, off by default, discussed 2026-12-29, waiting for the go-ahead):
-  - The main window shrinks to a small borderless, always-on-top pad. Use the root viewport in a compact mode (size, decorations, `WindowLevel::AlwaysOnTop` via `ViewportCommand`s), not a second viewport and not a hidden window, so eframe keeps repainting and there's one taskbar button.
-  - Clicking that taskbar button shows and hides the pad, because Windows minimizes and restores the active window. Dragging a file over the button brings the pad forward, and then you drop onto it.
-  - The pad shows the probe status and a progress/result colour, with a button to expand to the full window. A drop flashes or expands-and-loads, per `flash_on_drop`. More than one probe uses the usual picker, expanding if needed.
-  - Remember the pad's position (keep it on-screen if a monitor is gone) and whether it was in pad mode at exit.
-- **Pairs with single-instance forwarding:** a second launch (a file dropped on the exe or a shortcut, "Open with", "Send to → dropflash") passes the path to the running copy over a named pipe and exits, so two copies never fight over a probe. The running copy then treats it like a drop.
-- The probe-refresh-on-focus rule needs a look: the pad will gain and lose focus often.
-- A real tray icon (close to tray, with an Open/Quit menu) is still possible later. It would need a tray crate such as `tray-icon`, so weigh its dependency cost.
+**0.2 (branch `drop-pad`, built 2026-12-29, not merged yet): Drop Pad and one copy at a time.** What the user asked for: drop a `.hex`/`.elf` and have it flash at once if `flash_on_drop` is on, or bring the full window forward with the file loaded if not.
+- **Why a pad:** tray icons aren't drop targets (`Shell_NotifyIcon` has no drag-and-drop), and a pinned taskbar button doesn't hand a dropped file to the app. Hovering a dragged file over a *running* app's taskbar button does bring its window forward.
+- **How it works:** `App::pad` switches the one root viewport between full and compact (decorations, size, `WindowLevel::AlwaysOnTop` via `ViewportCommand`s in `set_pad`), so there's one taskbar button. `settings.drop_pad` starts it as the pad (`main.rs` builds the viewport that way) and shows the Pad button. `pad_pos` is saved. `fit_on_screen` keeps the pad and the full window on a monitor that exists. `pick_probe` and load-only drops expand to the full window.
+- **One copy:** `instance.rs` uses a per-user named pipe, with the first copy claiming it via `FILE_FLAG_FIRST_PIPE_INSTANCE`. A later launch sends `{file, auto}`, calls `AllowSetForegroundWindow`, and exits; if nobody answers within 3 s it runs normally. The forwarded file goes through `open_file` with `auto || flash_on_launch`.
+- **`App::logic`** (eframe 0.38) now does the polling, the queues and forwarded requests, because eframe skips `ui` while the window is minimized.
+- **Checked** with the release exe and the fake CLI:
+  - The pad keeps `WS_MINIMIZEBOX`.
+  - A forwarded file reached a minimized pad, which restored itself, flashed, and logged a pass row; the second copy exited in 143 ms.
+  - With two probes, it expanded to the picker.
+  - Open → Pad → Open, driven through UI Automation (AccessKit), restored both the size and the position.
+- **Not yet checked by hand:** the taskbar click toggling, a real drag-and-drop onto the pad and onto the taskbar button, mixed-DPI monitors, and the feel of focus rescans while using the pad. This session couldn't move the mouse (`SetCursorPos` had no effect), so drive buttons through UI Automation instead.
+- **Later:** a real tray icon (close to tray, with an Open/Quit menu) would need a tray crate such as `tray-icon`. Weigh its dependency cost.
 
 **Later / nice to have:**
 - GitHub Actions Windows workflow (build, test, clippy).
@@ -52,6 +54,8 @@ New PC setup: install Rust (MSVC), plus VS Build Tools with "Desktop development
 | `src/settings.rs` | TOML at `%APPDATA%\dropflash\settings.toml`, with `#[serde(default)]` so old files keep loading. |
 | `src/proglog.rs` | Programming log (CSV, one row per flash attempt) per `LOG_FORMAT.md`: the column contract, append-only writing that follows an existing file's header, SHA-256 of the raw file and of the decoded image (`.hex`/`.srec`/`.bin`/`.elf`), the UID address table and `-r32` parsing, and `failed_step` from the flash output. **No UI code here.** |
 | `build.rs`, `assets/` | Embeds `assets/icon.ico` and version info in the Windows exe (`winresource`; skipped on other targets, and only a warning if `rc.exe` is missing). `assets/icon.png` is the runtime window icon. Both are drawn by `tools/icon/make_icon.py` (Pillow): a Dracula-coloured drop with a lightning bolt. |
+| `src/instance.rs` | One copy per user: the named-pipe claim, the listener thread, and `forward()` for later launches. **No UI code here.** |
+| `src/win.rs` | Hand-declared Win32 calls (named pipes, `AllowSetForegroundWindow`, monitor work areas). `#[cfg(windows)]` only. |
 | `src/theme.rs` | Dracula palette and egui visuals, applied in `App::new`. `app.rs` takes its status colours from here. |
 | `src/app.rs` | The egui UI. One `Job` at a time; `poll()` drains the channel each frame and `finish()` dispatches on `JobKind`. Every command's output is re-parsed for the device block. |
 | `tools/fake-cli/` | Stand-ins for the CLI (`.cmd` for Windows, `.sh` for WSL or Linux). `TWO=1` reports two probes; `BAD=1` adds one the CLI cannot open. |
@@ -62,6 +66,7 @@ egui 0.38 API notes (it changed a lot recently):
 - Use `Id::unique` (`Id::new` is deprecated).
 - A dropped file is `Arc<dyn DroppedFile>`; call `.path()` on it.
 - `Modal::new(id).show(ctx, ..)`.
+- `App::logic(ctx, frame)` runs before every `ui` call, and also while the window is minimized or hidden, when `ui` doesn't run. Background work belongs there.
 
 ## Commands
 
@@ -75,8 +80,10 @@ Test the UI without hardware:
 ```
 set STM32_PRG_PATH=%CD%\tools\fake-cli\STM32_Programmer_CLI.cmd
 set TWO=1
+set DROPFLASH_MULTI=1   (else a dropflash that's already open takes the file)
 cargo run -- some.hex
 ```
+To keep your own settings out of it, point `APPDATA` at a scratch folder first: the settings live in `%APPDATA%\dropflash`.
 The CLI is found in this order: Settings path, `STM32_PRG_PATH`, `Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin`, `C:\ST\STM32CubeProgrammer\bin`, then `PATH`.
 
 ## Status

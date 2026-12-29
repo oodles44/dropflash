@@ -37,7 +37,11 @@ dropflash.exe --auto fw.hex   flash immediately even if "Flash on launch" is off
 | Read | Fills in the start address and size from the target after you connect. Preset buttons come from the reported flash size and, where it can read them, from CubeProgrammer's device database. The file extension sets the output format. |
 | Erase / Reset | Mass erase (asks first), software reset, or NRST reset. |
 | Option bytes | Reads every option byte the part has into an editable table, and has a "Remove read protection" button (RDP=0xAA). Both ask before writing. |
-| Settings | CLI path (empty = auto-detect), and the two auto-flash toggles. |
+| Settings | CLI path (empty = auto-detect), the two auto-flash toggles, Drop Pad, and the programming log. |
+
+**One copy at a time:** if dropflash is already open, dropping a file on the exe or a shortcut (or "Open with", or a "Send to" shortcut) hands the file to the open copy, which comes to the front and flashes it, or only loads it if "Flash on launch" is off. Set `DROPFLASH_MULTI=1` to allow a second copy.
+
+**Drop Pad:** with "Drop Pad" ticked in Settings, dropflash starts as a small always-on-top drop target instead of the full window. Drop a `.hex` or `.elf` on it: if "flash on drop" is on it flashes straight away and the pad turns green or red, otherwise the full window opens with the file loaded. Click its taskbar button to hide or show it, or drag a file over that button to bring it up. **Open** (or a double-click) shows the full window, and the **Pad** button next to Connect shrinks it back. Drag the pad to move it; it reopens where you left it. (Windows doesn't let you drop files on tray icons or pinned taskbar buttons, which is why it's a small window.)
 
 The probe list refreshes at startup, when you press Refresh, and whenever the window regains focus. The probe is always chosen by serial number, so index order doesn't matter.
 
