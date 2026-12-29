@@ -16,6 +16,7 @@ const PIPE_TYPE_BYTE_WAIT: u32 = 0x0;
 const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x8;
 const PIPE_UNLIMITED_INSTANCES: u32 = 255;
 const ERROR_PIPE_CONNECTED: i32 = 535;
+const ERROR_NO_DATA: i32 = 232;
 pub const ERROR_ACCESS_DENIED: i32 = 5;
 const MONITOR_DEFAULTTONULL: u32 = 0;
 const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
@@ -99,8 +100,12 @@ pub fn wait_for_client(pipe: &File) -> io::Result<()> {
         return Ok(());
     }
     let e = io::Error::last_os_error();
-    // A client that connected between create and connect is fine too.
-    if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED) { Ok(()) } else { Err(e) }
+    // A client that connected before we asked is fine too, and so is one
+    // that has already written and closed: its data is still there to read.
+    match e.raw_os_error() {
+        Some(ERROR_PIPE_CONNECTED | ERROR_NO_DATA) => Ok(()),
+        _ => Err(e),
+    }
 }
 
 /// Let whichever process we hand a request to take the foreground. Only the
