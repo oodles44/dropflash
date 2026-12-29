@@ -1,0 +1,15 @@
+/target/
+
+# Work files kept beside the project but never published.
+/private/
+
+# Firmware, read-backs and programming logs dropped in the project root.
+/*.hex
+/*.bin
+/*.elf
+/*.srec
+/*.csv
+/*.exe
+
+# Per-PC Cargo settings (build output location).
+/.cargo/

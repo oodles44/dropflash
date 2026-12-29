@@ -1,0 +1,11 @@
+* text=auto
+
+# Scripts keep the line endings their shell needs, whatever core.autocrlf says.
+*.sh text eol=lf
+*.cmd text eol=crlf
+
+# Test firmware must keep its exact bytes (the tests hash and decode it).
+src/testdata/** -text
+
+*.ico binary
+*.png binary

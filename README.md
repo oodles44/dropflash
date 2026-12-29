@@ -1,0 +1,82 @@
+# dropflash
+
+A small Windows GUI for `STM32_Programmer_CLI.exe`, for when you don't want to open the full STM32CubeProgrammer GUI.
+
+- **Drop a firmware file on `dropflash.exe`**: it mass-erases, flashes, verifies and resets. If more than one ST-LINK is connected, it asks which one.
+- **Open it on its own**: pick the probe and connection settings, then flash, read flash to `.hex`/`.bin`/`.srec`, mass erase, reset, or view and edit option bytes.
+
+It needs STM32CubeProgrammer installed, because it runs ST's own CLI for every operation.
+
+## Build
+
+Install Rust from https://rustup.rs (the default MSVC toolchain is fine), then run:
+
+```
+cargo build --release
+```
+
+The exe is `target\release\dropflash.exe`. Copy it anywhere. A desktop shortcut to it works as a drop target.
+
+`cargo test` runs the output-parser tests.
+
+## Usage
+
+```
+dropflash.exe                 open the window
+dropflash.exe fw.hex          open with fw.hex loaded and flash it (see "Flash on launch")
+dropflash.exe --auto fw.hex   flash immediately even if "Flash on launch" is off
+```
+
+| Tab | What it does |
+|---|---|
+| Flash | Programs `.hex`/`.elf`/`.srec` at their own addresses. A `.bin` uses the load address shown (default `0x08000000`). You can turn mass erase, verify and reset on or off. An external loader (`.stldr`) dropdown appears if CubeProgrammer has any. |
+| Read | Fills in the start address and size from the target after you connect. Preset buttons come from the reported flash size and, where it can read them, from CubeProgrammer's device database. The file extension sets the output format. |
+| Erase / Reset | Mass erase (asks first), software reset, or NRST reset. |
+| Option bytes | Reads every option byte the part has into an editable table, and has a "Remove read protection" button (RDP=0xAA). Both ask before writing. |
+| Settings | CLI path (empty = auto-detect), and the two auto-flash toggles. |
+
+The probe list refreshes at startup, when you press Refresh, and whenever the window regains focus. The probe is always chosen by serial number, so index order doesn't matter.
+
+**Several ST-LINKs:** press **Identify** to label each probe in the list with the target it is wired to, for example `STM32G47x/G48x/G414 at 3.19V` or `no target (0 V)`. It connects to each probe once in hot-plug mode, so targets are not halted or reset, and it takes well under a second. (ST-LINK/V2 dongles have no LED the CLI can control, so the label is how you tell them apart.) With several probes, nothing is selected until you choose one, so a command never goes to a probe by accident. ST-LINKs that another program has open are listed greyed out. Probe scans use `-l st-link-only`, which doesn't touch the targets and takes about 0.15 s.
+
+## Programming log
+
+Every flash attempt (pass, fail or cancelled) adds one row to `programming_log_<PC>-dropflash.csv`, by default in the folder holding `dropflash.exe`, or `Documents\dropflash logs` if that folder can't be written to, as under Program Files (Settings tab: on/off, folder, Open folder). The format is in [LOG_FORMAT.md](LOG_FORMAT.md): file name, chip ID and unique ID, SHA-256 of the file, result, failed step, error and duration. Optional fields (board, board serial, MCU, operator, notes) are under "Log details" on the Flash tab. The file only ever grows, one row at a time, so it is safe to copy into a shared folder or merge with other logs.
+
+If the log is open in Excel, dropflash won't start a flash, and any row it couldn't write waits and is retried. `app_image_sha256` is a hash of the decoded firmware image (address and data), so the same build saved with different line endings gets the same value, and so does an `.elf` and the `.hex` made from it; `app_sha256` is the plain file hash.
+
+## How it finds things
+
+- **CLI:** the Settings path, then `STM32_PRG_PATH`, then `Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin`, then `C:\ST\...`, then `PATH`.
+- **Device:** each command's connect block (device ID, name, flash size, CPU) updates the header, so no MCU is hard-coded.
+- **Memory regions:** read on a best-effort basis from `Data_Base\STM32_Prog_DB_0x<ID>.xml` next to `bin`. If that file doesn't parse, it falls back to the reported flash size.
+
+## Device overrides
+
+If a part reports the wrong flash size (some F103C8 boards have 128 KB but report 64 KB), add this to `%APPDATA%\dropflash\settings.toml`:
+
+```toml
+[[overrides]]
+device_id = "0x410"
+flash_size = "128K"
+flash_base = "0x08000000"
+note = "F103C8 boards with 128 KB"
+```
+
+## Code layout
+
+- `src/cli.rs` finds the CLI, builds argument lists, and runs it with streamed output. It has no UI code.
+- `src/parse.rs` parses probe lists, device info, option bytes, progress bars, and the device database. The tests use sample output.
+- `src/settings.rs` loads and saves the TOML settings.
+- `src/proglog.rs` writes the programming log and decodes firmware files for the image hash. It has no UI code.
+- `src/theme.rs` holds the colour theme.
+- `src/app.rs` is the egui UI.
+- `tools/fake-cli/` holds stand-ins for the CLI, for trying the UI without hardware (see CLAUDE.md).
+
+If a CubeProgrammer update changes its output format, paste the new output into a test in `parse.rs` and adjust the parser.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+
+dropflash is not affiliated with or endorsed by STMicroelectronics. STM32, ST-LINK and STM32CubeProgrammer are trademarks of STMicroelectronics. dropflash doesn't include any ST software: it runs the copy of STM32CubeProgrammer you have installed. The colour theme is [Dracula](https://draculatheme.com) (MIT).
