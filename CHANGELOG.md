@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-29
+
 ### Fixed
 - Identify no longer shows its results in the green pass/fail banner or the window title, where they looked like a successful flash. The results stay in the Probe list, and with several probes and none chosen, a hint points there.
 - Fake CLI (`tools/fake-cli`): a connect now answers as the probe named by `sn=` instead of always the first, and the second fake probe reports a different chip (STM32G071).
@@ -21,5 +23,6 @@ First public release.
 - Programming log: one CSV row per flash attempt, as described in [LOG_FORMAT.md](LOG_FORMAT.md). It includes SHA-256 hashes of the file and of the decoded image (`.hex`, `.srec`, `.bin`, `.elf`) and the chip's unique ID.
 - Dracula theme, app icon, and a remembered window size.
 
-[Unreleased]: https://github.com/oodles44/dropflash/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/oodles44/dropflash/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/oodles44/dropflash/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/oodles44/dropflash/releases/tag/v0.1.0
