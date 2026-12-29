@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- Identify no longer shows its results in the green pass/fail banner or the window title, where they looked like a successful flash. The results stay in the Probe list, and with several probes and none chosen, a hint points there.
+- Fake CLI (`tools/fake-cli`): a connect now answers as the probe named by `sn=` instead of always the first, and the second fake probe reports a different chip (STM32G071).
+
 ## [0.1.0] - 2026-12-29
 
 First public release.

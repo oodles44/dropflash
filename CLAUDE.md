@@ -12,24 +12,24 @@ Public at https://github.com/oodles44/dropflash (published 2026-12-29). Git iden
 
 New PC setup: install Rust (MSVC), plus VS Build Tools with "Desktop development with C++" (`link.exe` and the Windows SDK). Point the gitignored `.cargo/config.toml` `target-dir` at that PC's `%LOCALAPPDATA%\cargo-target\dropflash`. Settings are per PC and don't move with the repo.
 
-**Next patch (0.1.x):**
-- **Misleading green banner.** After Identify, the big status banner on the Flash tab shows the per-probe summaries (`…131726: STM32G47x/G48x at 3.27V  …`) in the success green, as if a flash had passed. Identify results belong in the probe list or as neutral info, not the pass/fail banner. The window title shows them too.
-- **Fake CLI:** a hot-plug connect always echoes the first probe's SN, whatever `sn=` was passed. Make it echo the requested one.
-- **Replace `docs/screenshot.png`** when a probe is attached: probe chosen, a file loaded, a finished flash. The current one came from the fake CLI, with no probe chosen, and shows the misleading banner.
+**Next patch (0.1.1):**
+- Done, not yet released: the Identify banner fix and the fake-CLI `sn=` fix (see CHANGELOG `[Unreleased]`).
+- **Replace `docs/screenshot.png`** when a probe is attached: probe chosen, a file loaded, a finished flash. The current one comes from the fake CLI with no probe chosen.
 
-**Next minor (0.2): tray mode with drop-to-flash.** This is what the user wants:
-- An option to close (or minimize) to the notification-area tray instead of quitting, with a tray menu: Open, Quit.
-- Dropping a `.hex`/`.elf` on dropflash while it sits in the tray: if `flash_on_drop` is on, flash at once (the usual probe picker if there's more than one); otherwise bring the window forward with the file loaded.
-- **Constraint:** Windows tray icons are not drop targets. `Shell_NotifyIcon` has no drag-and-drop, so "drop on the tray icon" can't be done literally. Ways to get the same feel, to choose with the user:
-  - Single-instance forwarding: a second launch (a file dropped on the exe or a shortcut, "Open with", or a `.hex` file association) passes its path to the running instance over a named pipe and exits. The running instance then flashes or loads it per settings. This is needed anyway once the app lives in the tray.
-  - Dragging a file over the running app's taskbar button: Windows brings the window forward after a hover, then the existing window drop works. With the window hidden in the tray there's no taskbar button, though.
-  - A small always-on-top drop pad (borderless mini window) shown in tray mode.
-  - A "Send to → dropflash" entry, which is just a shortcut in `shell:sendto` and goes through single-instance forwarding.
-- Probably needs a tray crate (for example `tray-icon`), so keep an eye on the dependency weight and the egui event-loop integration (hidden window, waking on tray events). Check the probe-refresh-on-focus rule still holds when the window is hidden.
+**Next minor (0.2): a quick way to drop a file without the full window.** What the user wants: drop a `.hex`/`.elf` and have it flash at once if `flash_on_drop` is on, or bring the full window forward with the file loaded if not.
+- **Not possible on Windows:** tray icons aren't drop targets (`Shell_NotifyIcon` has no drag-and-drop), and a pinned taskbar button doesn't hand a dropped file to the app. Hovering a dragged file over a *running* app's taskbar button does bring its window forward, so the drop can land in the window.
+- **Proposed: Drop Pad mode** (a setting, off by default, discussed 2026-12-29, waiting for the go-ahead):
+  - The main window shrinks to a small borderless, always-on-top pad. Use the root viewport in a compact mode (size, decorations, `WindowLevel::AlwaysOnTop` via `ViewportCommand`s), not a second viewport and not a hidden window, so eframe keeps repainting and there's one taskbar button.
+  - Clicking that taskbar button shows and hides the pad, because Windows minimizes and restores the active window. Dragging a file over the button brings the pad forward, and then you drop onto it.
+  - The pad shows the probe status and a progress/result colour, with a button to expand to the full window. A drop flashes or expands-and-loads, per `flash_on_drop`. More than one probe uses the usual picker, expanding if needed.
+  - Remember the pad's position (keep it on-screen if a monitor is gone) and whether it was in pad mode at exit.
+- **Pairs with single-instance forwarding:** a second launch (a file dropped on the exe or a shortcut, "Open with", "Send to → dropflash") passes the path to the running copy over a named pipe and exits, so two copies never fight over a probe. The running copy then treats it like a drop.
+- The probe-refresh-on-focus rule needs a look: the pad will gain and lose focus often.
+- A real tray icon (close to tray, with an Open/Quit menu) is still possible later. It would need a tray crate such as `tray-icon`, so weigh its dependency cost.
 
 **Later / nice to have:**
 - GitHub Actions Windows workflow (build, test, clippy).
-- GitHub Release `v0.1.0` with `dropflash.exe` attached (the CHANGELOG links already point to that tag).
+- Releases: tag `vX.Y.Z`, attach the release `dropflash.exe`, notes from the CHANGELOG section (`v0.1.0` published 2026-12-29). Bump `Cargo.toml` `version` first.
 
 ## Decisions already made (don't revisit without asking)
 

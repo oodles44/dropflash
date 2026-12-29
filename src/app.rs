@@ -368,14 +368,8 @@ impl App {
                     // Cancelled by the user.
                     self.identify_queue.clear();
                 }
-                if self.identify_queue.is_empty() {
-                    let summary: Vec<String> = self
-                        .probes
-                        .iter()
-                        .filter_map(|p| self.seen.get(&p.serial).map(|t| format!("…{}: {t}", short_serial(&p.serial))))
-                        .collect();
-                    self.outcome = Some(Outcome { ok: true, text: summary.join("   ") });
-                }
+                // No outcome: the banner is for pass/fail results, and Identify
+                // neither passes nor fails. Its labels show in the probe list.
                 return;
             }
             JobKind::Connect => {
@@ -712,10 +706,6 @@ fn open_folder(dir: &std::path::Path) {
 /// The log always keeps at least this much height under the tab content.
 const LOG_MIN_HEIGHT: f32 = 150.0;
 
-/// The last six characters of a serial, enough to tell probes apart.
-fn short_serial(sn: &str) -> &str {
-    &sn[sn.len().saturating_sub(6)..]
-}
 
 const BLOCKED_HELP: &str = "The CLI saw this ST-LINK but could not open it (DEV_CONNECT_ERR), so it could not read its serial number. Usually another program has it open: the CubeProgrammer GUI, CubeIDE or its VS Code extension, a debugger, or a data-logging tool. Close that program, then Refresh (or switch back to this window). Otherwise its firmware may need updating with STLinkUpgrade.";
 
@@ -948,6 +938,8 @@ impl App {
 
         if let Some(d) = &self.device {
             ui.label(RichText::new(d.summary()).strong());
+        } else if self.selected_probe().is_none() && self.probes.len() > 1 && !self.seen.is_empty() {
+            ui.weak("Choose an ST-LINK: the Probe list shows the target each one is wired to.");
         } else {
             ui.weak("Target not read yet. Press Connect / Info, or just flash.");
         }

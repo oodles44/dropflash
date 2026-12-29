@@ -9,13 +9,26 @@ rem It prints no progress bars (batch can't easily emit bare CRs); the .sh versi
 echo       STM32CubeProgrammer v2.17.0
 echo %* | findstr /c:"-l st-link" >nul && goto list
 
-echo ST-LINK SN  : 066DFF555654725187131726
-echo Voltage     : 3.27V
-echo Device ID   : 0x469
-echo Device name : STM32G47x/G48x
-echo Flash size  : 512 KBytes
-echo Device type : MCU
-echo Device CPU  : Cortex-M4
+rem Answer as the probe named by sn= (the first probe if none). The second
+rem probe is wired to a different chip, so Identify labels them apart.
+set "SN=066DFF555654725187131726"
+call :take_sn %*
+echo ST-LINK SN  : %SN%
+if "%SN%"=="003A00283132511738363431" (
+  echo Voltage     : 3.30V
+  echo Device ID   : 0x460
+  echo Device name : STM32G07x/G08x
+  echo Flash size  : 128 KBytes
+  echo Device type : MCU
+  echo Device CPU  : Cortex-M0+
+) else (
+  echo Voltage     : 3.27V
+  echo Device ID   : 0x469
+  echo Device name : STM32G47x/G48x
+  echo Flash size  : 512 KBytes
+  echo Device type : MCU
+  echo Device CPU  : Cortex-M4
+)
 if defined FAIL (
   echo Error: No STM32 target found!
   exit /b 1
@@ -62,3 +75,19 @@ if defined TWO (
   echo    Board Name  : --
 )
 exit /b 0
+
+:take_sn
+rem Unquoted, batch splits sn=003A... on "=" into "sn" "003A...". dropflash
+rem (Rust's Command) quotes it, so it can also arrive whole as "sn=003A...".
+if "%~1"=="" exit /b 0
+if /i "%~1"=="sn" (
+  set "SN=%~2"
+  exit /b 0
+)
+set "A=%~1"
+if /i "%A:~0,3%"=="sn=" (
+  set "SN=%A:~3%"
+  exit /b 0
+)
+shift
+goto take_sn
