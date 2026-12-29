@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to dropflash are listed here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-29
+
+First public release.
+
+### Added
+- Drop-to-flash: a firmware file dropped on `dropflash.exe` (or a shortcut to it) is mass-erased, flashed, verified and reset. With more than one ST-LINK, it asks which one.
+- Probe list chosen by serial number, with Identify to show which target is on which probe.
+- Flash, read flash to `.hex`/`.bin`/`.srec`, mass erase, reset, and view or edit option bytes. Destructive actions ask for confirmation.
+- Device facts from the CLI's connect output, then CubeProgrammer's device database, then user overrides in settings.
+- Programming log: one CSV row per flash attempt, as described in [LOG_FORMAT.md](LOG_FORMAT.md). It includes SHA-256 hashes of the file and of the decoded image (`.hex`, `.srec`, `.bin`, `.elf`) and the chip's unique ID.
+- Dracula theme, app icon, and a remembered window size.
+
+[Unreleased]: https://github.com/oodles44/dropflash/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/oodles44/dropflash/releases/tag/v0.1.0

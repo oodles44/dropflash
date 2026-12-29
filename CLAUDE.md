@@ -4,43 +4,32 @@ A small Windows GUI (Rust + egui/eframe 0.38) that wraps ST's `STM32_Programmer_
 
 See README.md for user-facing behaviour.
 
-## Handoff (2026-12-28): start here
+## Repo and roadmap
 
-The project moved PCs mid-way through preparing it for a first public GitHub release. Delete this section once the repo is published.
-
-**Done:**
-- Renamed from stflash to dropflash. Settings migrate from `%APPDATA%\stflash` on first run.
-- New icon (`tools/icon/make_icon.py`) and Dracula theme.
-- ELF support for `app_image_sha256`.
-- Logs land next to the exe by default.
-- Production material scrubbed from code and docs; `LOG_FORMAT.md` is the public format description.
-- MIT OR Apache-2.0 license files, `.gitignore`, `.gitattributes`.
-- 39 tests pass and clippy is clean.
-
-**Not done yet:** no git repository exists.
-
-**First steps on the new PC:**
-1. **`.cargo/config.toml`** (gitignored) has a path from the old PC: `target-dir = "C:/Users/User/AppData/Local/cargo-target/dropflash"`. Change it to this PC's local app-data folder, or delete the file if the project isn't on a synced drive.
-2. **Leftover `target\`:** if a `target\` folder came along with the copy, delete it. It's stale build output.
-3. **Build tools:** install Rust (MSVC toolchain) from rustup.rs. CubeProgrammer is only needed to run against hardware: the tests and the fake CLI (`tools/fake-cli/`) don't use it.
-4. **Check the build:** `cargo test`, `cargo clippy`, then `cargo build --release`, and copy the exe from the target dir to `dropflash.exe` in the project root.
-5. **Settings:** these are per PC (`%APPDATA%\dropflash\settings.toml`), so the old PC's don't come along unless copied.
-
-**To publish (wait for the user at each outward step):**
-1. **Git identity, still needed from the user:**
-   - GitHub username
-   - name to show on commits
-   - GitHub `noreply` email (Settings → Emails), never their personal email
-   
-   Set the name and email with `git config` in this repo only (no `--global`).
-2. **First commit:** `git init`, then confirm with `git status` that nothing from `private/`, `.cargo/`, `*.csv`, `*.hex` or `*.exe` is staged. Then make the first commit.
-3. **GitHub repo:** create it (the user's choice of public or private), add `repository = "https://github.com/<user>/dropflash"` to `Cargo.toml`, and push only when the user says so.
-4. **Nice to have:**
-   - a GitHub Actions Windows workflow (build, test, clippy)
-   - a README screenshot
-   - a GitHub Release with `dropflash.exe` attached
+Public at https://github.com/oodles44/dropflash (published 2026-12-29). Git identity is set per repo (`Dakota M`, GitHub noreply email); don't use `--global`. Push only when the user says so. Record user-visible changes under `[Unreleased]` in `CHANGELOG.md`.
 
 **Never publish `private/`.** It holds the production log spec, a reference log of real production rows, and work firmware. Don't quote PC names, board serials, chip UIDs or firmware names from it in the repo.
+
+New PC setup: install Rust (MSVC), plus VS Build Tools with "Desktop development with C++" (`link.exe` and the Windows SDK). Point the gitignored `.cargo/config.toml` `target-dir` at that PC's `%LOCALAPPDATA%\cargo-target\dropflash`. Settings are per PC and don't move with the repo.
+
+**Next patch (0.1.x):**
+- **Misleading green banner.** After Identify, the big status banner on the Flash tab shows the per-probe summaries (`…131726: STM32G47x/G48x at 3.27V  …`) in the success green, as if a flash had passed. Identify results belong in the probe list or as neutral info, not the pass/fail banner. The window title shows them too.
+- **Fake CLI:** a hot-plug connect always echoes the first probe's SN, whatever `sn=` was passed. Make it echo the requested one.
+- **Replace `docs/screenshot.png`** when a probe is attached: probe chosen, a file loaded, a finished flash. The current one came from the fake CLI, with no probe chosen, and shows the misleading banner.
+
+**Next minor (0.2): tray mode with drop-to-flash.** This is what the user wants:
+- An option to close (or minimize) to the notification-area tray instead of quitting, with a tray menu: Open, Quit.
+- Dropping a `.hex`/`.elf` on dropflash while it sits in the tray: if `flash_on_drop` is on, flash at once (the usual probe picker if there's more than one); otherwise bring the window forward with the file loaded.
+- **Constraint:** Windows tray icons are not drop targets. `Shell_NotifyIcon` has no drag-and-drop, so "drop on the tray icon" can't be done literally. Ways to get the same feel, to choose with the user:
+  - Single-instance forwarding: a second launch (a file dropped on the exe or a shortcut, "Open with", or a `.hex` file association) passes its path to the running instance over a named pipe and exits. The running instance then flashes or loads it per settings. This is needed anyway once the app lives in the tray.
+  - Dragging a file over the running app's taskbar button: Windows brings the window forward after a hover, then the existing window drop works. With the window hidden in the tray there's no taskbar button, though.
+  - A small always-on-top drop pad (borderless mini window) shown in tray mode.
+  - A "Send to → dropflash" entry, which is just a shortcut in `shell:sendto` and goes through single-instance forwarding.
+- Probably needs a tray crate (for example `tray-icon`), so keep an eye on the dependency weight and the egui event-loop integration (hidden window, waking on tray events). Check the probe-refresh-on-focus rule still holds when the window is hidden.
+
+**Later / nice to have:**
+- GitHub Actions Windows workflow (build, test, clippy).
+- GitHub Release `v0.1.0` with `dropflash.exe` attached (the CHANGELOG links already point to that tag).
 
 ## Decisions already made (don't revisit without asking)
 

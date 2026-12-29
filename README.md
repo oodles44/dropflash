@@ -7,9 +7,13 @@ A small Windows GUI for `STM32_Programmer_CLI.exe`, for when you don't want to o
 
 It needs STM32CubeProgrammer installed, because it runs ST's own CLI for every operation.
 
+![dropflash with two ST-LINK probes identified](docs/screenshot.png)
+
+Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Build
 
-Install Rust from https://rustup.rs (the default MSVC toolchain is fine), then run:
+Install Rust from https://rustup.rs (the default MSVC toolchain is fine). It needs Visual Studio Build Tools with the "Desktop development with C++" workload for the linker and Windows SDK. Then run:
 
 ```
 cargo build --release
