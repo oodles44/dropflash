@@ -38,7 +38,9 @@ dropflash.exe --auto fw.hex   flash immediately even if "Flash on launch" is off
 | Erase / Reset | Mass erase (asks first), software reset, or NRST reset. |
 | Option bytes | Reads every option byte the part has into an editable table, and has a "Remove read protection" button (RDP=0xAA). Both ask before writing. |
 | Logs | The programming log as a table, newest first: search, filter by result, click a row for all its fields. It never locks the file (Excel can have it open). Open file, Show in folder, or view another PC's log. |
-| Settings | CLI path (empty = auto-detect), the auto-flash toggles, Live status, tray and Drop Pad options, and the programming log. Instead of the log, this tab shows About: the version, links, the update check and the changelog. |
+| Settings | CLI path (empty = auto-detect), Flash on launch, Live status, tray and Drop Pad options, and the programming log. Instead of the log, this tab shows About: the version, links, the update check and the changelog. |
+
+**Dropping a file on the window:** while you drag a file over the window, it shows what a drop will do. Above the divider the file is only loaded; below it, the file is loaded and flashed.
 
 **One copy at a time:** if dropflash is already open, dropping a file on the exe or a shortcut (or "Open with", or a "Send to" shortcut) hands the file to the open copy, which comes to the front and flashes it, or only loads it if "Flash on launch" is off. Set `DROPFLASH_MULTI=1` to allow a second copy.
 
@@ -48,7 +50,7 @@ The Flash button and a status box sit at the top on every tab and never change s
 
 **Tray icon:** closing the window keeps dropflash running in the notification area ("Close to tray" in Settings). Double-click the icon for the window; right-click for Open, Drop Pad and Quit.
 
-**Drop Pad:** click the tray icon and a small always-on-top drop target pops up beside it. Drop a `.hex` or `.elf` on it: if "flash on drop" is on it flashes straight away and the pad turns green or red, otherwise it shows the file with a **Flash** button. Dragging a file onto the tray icon brings the pad up too, and it goes away again if you drop the file somewhere else. Drag the pad anywhere to move it; **Open** or a double-click opens the window, **×** or Esc hides it. (Windows doesn't let you drop files on tray icons or taskbar buttons, which is why the pad is a small window.) Untick "Clicking the tray icon shows the Drop Pad" to have the click open the window instead.
+**Drop Pad:** click the tray icon and a small always-on-top drop target pops up beside it. Drop a `.hex` or `.elf` on it and it flashes straight away; the pad turns green or red. Dragging a file onto the tray icon brings the pad up too, and it goes away again if you drop the file somewhere else. Drag the pad anywhere to move it; **Open** or a double-click opens the window, **×** or Esc hides it. (Windows doesn't let you drop files on tray icons or taskbar buttons, which is why the pad is a small window.) Untick "Clicking the tray icon shows the Drop Pad" to have the click open the window instead.
 
 **Updates:** with "Check for updates" on (under Settings, About), dropflash asks GitHub for the latest release 15 s after it starts and then once a day, using Windows' own `curl.exe`. A newer release puts a dot on the Settings tab and an item in the tray menu; nothing pops up.
 

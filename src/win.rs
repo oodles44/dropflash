@@ -111,6 +111,14 @@ pub fn open_url(url: &str) {
     unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
 }
 
+/// The cursor's screen position, in physical pixels.
+pub fn cursor_pos() -> (i32, i32) {
+    let mut p = Point { x: 0, y: 0 };
+    // SAFETY: a plain call with a local that outlives it.
+    unsafe { GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
 /// Is a mouse button held down right now (anywhere on the desktop)?
 pub fn mouse_down() -> bool {
     // SAFETY: plain calls. VK_LBUTTON = 1, VK_RBUTTON = 2.

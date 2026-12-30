@@ -21,8 +21,6 @@ pub struct Settings {
     pub reset_after: bool,
     /// A file dropped on the exe icon (passed as argv[1]) flashes right away.
     pub flash_on_launch: bool,
-    /// A file dropped on the open window flashes right away.
-    pub flash_on_drop: bool,
     pub read_dir: String,
     /// Write one CSV row per flash attempt (LOG_FORMAT.md).
     pub log_enabled: bool,
@@ -96,7 +94,6 @@ impl Default for Settings {
             verify: true,
             reset_after: true,
             flash_on_launch: true,
-            flash_on_drop: false,
             read_dir: String::new(),
             log_enabled: true,
             log_dir: String::new(),

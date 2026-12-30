@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - **Logs** tab: the programming log as a table, newest first, with search, a pass/fail/aborted filter and counts. Click a row for every field (Copy row gives it as a CSV line). It reads the file without locking it, so it works while Excel has it open, and picks up new rows by itself. Open file, Show in folder, and Other log… to view another PC's log.
 
+### Changed
+- Dropping a file on the window: the upper part (above the divider) loads it, the lower part loads and flashes it. A faded overlay shows the two zones and lights up the one under the pointer while you drag. This replaces the "flash on drop" setting.
+- A file dropped on the Drop Pad always flashes.
+
+### Fixed
+- Cancelling a flash logged the attempt as `fail` instead of `aborted` (on Windows a stopped CLI reports exit code 1).
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

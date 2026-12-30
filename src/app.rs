@@ -216,6 +216,9 @@ pub struct App {
     /// Set when dropflash itself stopped a call because the probe read 0 V,
     /// so that finish() can tell it from the user pressing Cancel.
     cut_short: bool,
+    /// Set when the user pressed Cancel. A killed process reports exit
+    /// code 1 on Windows, so finish() can't tell a Cancel from its code.
+    user_cancel: bool,
     /// Set when dropflash stopped a background Identify to run something
     /// the user asked for: finish() then ignores it.
     preempted: bool,
@@ -269,9 +272,12 @@ pub struct App {
     /// the drag ends without a drop on it. Holds when the button came up.
     pad_peek: bool,
     peek_released: Option<Instant>,
-    /// A file was dropped on the pad with "flash on drop" off: the pad offers
-    /// a Flash button.
+    /// A file reached the pad while something else ran, so it was only
+    /// loaded: the pad offers a Flash button.
     pad_confirm: bool,
+    /// Where the divider was last drawn (window y, points): a file dropped
+    /// above it is loaded, below it flashed. None on tabs without one.
+    drop_split: Option<f32>,
     /// When the window was last put back to a usable size.
     last_size_fix: Instant,
 
@@ -367,6 +373,7 @@ impl App {
             pending_flash: false,
             identify_queue: vec![],
             cut_short: false,
+            user_cancel: false,
             preempted: false,
             identify_quiet: true,
             identify_all: false,
@@ -392,6 +399,7 @@ impl App {
             pad_peek: false,
             peek_released: None,
             pad_confirm: false,
+            drop_split: None,
             last_size_fix: Instant::now(),
             next_update_check: Instant::now() + Duration::from_secs(15),
             update_rx: None,
@@ -628,8 +636,11 @@ impl App {
         if std::mem::take(&mut self.preempted) {
             // Stopped to make way for the user's command: nothing to report.
             self.cut_short = false;
+            self.user_cancel = false;
             return;
         }
+        // Cancel: report it as stopped (None), whatever the exit code.
+        let code = if std::mem::take(&mut self.user_cancel) { None } else { code };
         // Stopped at 0 V: a failure, not a Cancel.
         let cut_short = std::mem::take(&mut self.cut_short);
         let code = if cut_short { Some(1) } else { code };
@@ -1490,6 +1501,21 @@ fn divider(ui: &mut egui::Ui, top_h: f32) -> Option<f32> {
     r.dragged().then(|| top_h + r.drag_delta().y)
 }
 
+/// Where the pointer is during a file drag, in this window's points.
+fn drag_pointer(ctx: &egui::Context) -> Option<egui::Pos2> {
+    #[cfg(windows)]
+    {
+        let (inner, native) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().native_pixels_per_point));
+        if let (Some(inner), Some(native)) = (inner, native) {
+            let (x, y) = crate::win::cursor_pos();
+            let zoom = ctx.zoom_factor();
+            let p = egui::pos2(x as f32 / native - inner.min.x, y as f32 / native - inner.min.y);
+            return Some((p.to_vec2() / zoom).to_pos2());
+        }
+    }
+    ctx.input(|i| i.pointer.latest_pos())
+}
+
 /// The log always keeps at least this much height under the tab content.
 const LOG_MIN_HEIGHT: f32 = 150.0;
 /// The tab content's least height; the user sets the rest by dragging the
@@ -1628,7 +1654,8 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(p) = dropped.into_iter().next() {
-            self.open_file(p, self.s.flash_on_drop, Source::Window, &ctx);
+            let flash = self.drop_flashes(&ctx);
+            self.open_file(p, flash, Source::Window, &ctx);
         }
         // A file typed or browsed to: the old PASS/FAIL isn't about it.
         if self.file != self.file_shown {
@@ -1669,6 +1696,7 @@ impl eframe::App for App {
 
             // The programming log gets the whole window below the status box.
             if self.tab == Tab::Logs {
+                self.drop_split = None;
                 self.logs_ui(ui);
                 return;
             }
@@ -1694,6 +1722,7 @@ impl eframe::App for App {
                         Tab::Logs => {}
                     });
             });
+            self.drop_split = Some(ui.cursor().top() + 5.0);
             if let Some(h) = divider(ui, top_h) {
                 let h = h.min(room).max(TAB_MIN_HEIGHT);
                 if self.tab == Tab::Settings {
@@ -1712,23 +1741,54 @@ impl eframe::App for App {
 
         self.modals(&ctx);
 
-        // Drop-target hint.
+        // Dragging a file over the window: show what a drop will do where.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
-            let rect = ctx.content_rect();
-            painter.rect_filled(rect, 0.0, Color32::from_black_alpha(160));
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                if self.s.flash_on_drop { "Drop to flash" } else { "Drop to load" },
-                egui::FontId::proportional(28.0),
-                FG,
-            );
+            self.drop_overlay(&ctx);
+            // Windows sends no pointer moves during a drag: keep looking.
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 }
 
 impl App {
+    /// The window's two drop zones: above the divider loads the file, below
+    /// it loads and flashes. (On the Logs tab, which has no divider, the
+    /// halves of the window.)
+    fn drop_zones(&self, ctx: &egui::Context) -> (egui::Rect, egui::Rect) {
+        let rect = ctx.content_rect();
+        let y = self.drop_split.filter(|y| *y > rect.top() + 40.0 && *y < rect.bottom() - 40.0)
+            .unwrap_or(rect.center().y);
+        (rect.with_max_y(y), rect.with_min_y(y))
+    }
+
+    /// Is the pointer over the flash zone? Windows sends the window no pointer
+    /// moves during a file drag, so ask Windows where the cursor is.
+    fn drop_flashes(&self, ctx: &egui::Context) -> bool {
+        let (_, flash) = self.drop_zones(ctx);
+        drag_pointer(ctx).is_some_and(|p| p.y >= flash.top())
+    }
+
+    fn drop_overlay(&self, ctx: &egui::Context) {
+        let (load, flash) = self.drop_zones(ctx);
+        let on_flash = self.drop_flashes(ctx);
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_overlay")));
+        for (zone, hot, title, sub) in [
+            (load, !on_flash, "Drop here to load", "Loads the file; press Flash when ready"),
+            (flash, on_flash, "Drop here to flash", "Loads the file and flashes it right away"),
+        ] {
+            let zone = zone.shrink(6.0);
+            let (fill, stroke, text) = if hot {
+                (PURPLE.gamma_multiply(0.35), egui::Stroke::new(2.0, PURPLE), FG)
+            } else {
+                (Color32::from_black_alpha(150), egui::Stroke::new(1.0, COMMENT), COMMENT)
+            };
+            painter.rect(zone, 8.0, fill, stroke, egui::StrokeKind::Inside);
+            let c = zone.center();
+            painter.text(c - egui::vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(26.0), text);
+            painter.text(c + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(14.0), text);
+        }
+    }
+
     /// Remember the window size for next time (saved with the settings on
     /// exit). While maximized or minimized only the flag is kept, so the
     /// normal size survives.
@@ -1911,7 +1971,8 @@ impl App {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(p) = dropped.into_iter().next() {
-            self.open_file(p, self.s.flash_on_drop, Source::Pad, &ctx);
+            // The pad is for flashing: a drop always flashes.
+            self.open_file(p, true, Source::Pad, &ctx);
         }
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if hovering {
@@ -1954,14 +2015,13 @@ impl App {
             open_main |= zone.double_clicked();
             let confirm = self.pad_confirm && !self.busy_loud() && !hovering;
             let (fill, text, colour) = if hovering {
-                (PURPLE, if self.s.flash_on_drop { "Drop to flash" } else { "Drop to load" }.to_string(), ON_COLOUR)
+                (PURPLE, "Drop to flash".to_string(), ON_COLOUR)
             } else if self.pick_probe {
                 (CURRENT, "Choose an ST-LINK in the main window".to_string(), FG)
             } else if confirm {
                 (CURRENT, format!("Loaded {}", file_name(&self.file)), FG)
             } else {
-                let what = if self.s.flash_on_drop { "flash" } else { "load" };
-                self.status_look(format!("Drop a .hex or .elf here to {what} it"))
+                self.status_look("Drop a .hex or .elf here to flash it".to_string())
             };
             let text_rect = if confirm { rect.with_max_y(rect.center().y + 4.0) } else { rect };
             paint_status(
@@ -2055,6 +2115,7 @@ impl App {
                 let b = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-80.0, 8.0), egui::vec2(72.0, 24.0));
                 if ui.put(b, egui::Button::new(RichText::new("Cancel").color(RED))).clicked() {
                     j.run.kill();
+                    self.user_cancel = true;
                 }
                 // A background scan while a result shows: say so quietly.
                 if self.shown_job().is_none() {
@@ -2121,7 +2182,7 @@ impl App {
                 }
             self.recent_menu(ui);
         });
-        ui.weak("Or drop a file on this window, or on the Drop Pad (click the tray icon).");
+        ui.weak("Or drop a file here to load it, below the divider to flash it, or on the Drop Pad (click the tray icon) to flash it.");
 
         let is_bin = cli::is_bin(&PathBuf::from(self.file.trim()));
         if is_bin {
@@ -2340,10 +2401,7 @@ impl App {
             &mut self.s.flash_on_launch,
             "Flash immediately when a file is dropped on the exe or a shortcut (also while dropflash is open)",
         );
-        ui.checkbox(
-            &mut self.s.flash_on_drop,
-            "Flash immediately when a file is dropped on this window or the Drop Pad (else the pad asks first)",
-        );
+        ui.weak("A file dropped on the window's upper part (above the divider) is loaded; on the lower part it's flashed. A file dropped on the Drop Pad is flashed.");
         ui.checkbox(&mut self.s.live_status, "Live status: keep the probe list and target voltages current")
             .on_hover_text(
                 "While this window or the Drop Pad is showing and nothing else runs: lists the ST-LINKs \
@@ -2700,6 +2758,7 @@ impl App {
             if let Some(j) = &self.job
                 && ui.small_button(RichText::new("Cancel").color(RED)).clicked() {
                     j.run.kill();
+                    self.user_cancel = true;
                 }
         });
         egui::ScrollArea::vertical()
