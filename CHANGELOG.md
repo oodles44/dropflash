@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Logs** tab: the programming log as a table, newest first, with search, a pass/fail/aborted filter and counts. Click a row for every field (Copy row gives it as a CSV line). It reads the file without locking it, so it works while Excel has it open, and picks up new rows by itself. Open file, Show in folder, and Other log… to view another PC's log.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

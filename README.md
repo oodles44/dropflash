@@ -37,6 +37,7 @@ dropflash.exe --auto fw.hex   flash immediately even if "Flash on launch" is off
 | Read | Fills in the start address and size from the target after you connect. Preset buttons come from the reported flash size and, where it can read them, from CubeProgrammer's device database. The file extension sets the output format. |
 | Erase / Reset | Mass erase (asks first), software reset, or NRST reset. |
 | Option bytes | Reads every option byte the part has into an editable table, and has a "Remove read protection" button (RDP=0xAA). Both ask before writing. |
+| Logs | The programming log as a table, newest first: search, filter by result, click a row for all its fields. It never locks the file (Excel can have it open). Open file, Show in folder, or view another PC's log. |
 | Settings | CLI path (empty = auto-detect), the auto-flash toggles, Live status, tray and Drop Pad options, and the programming log. Instead of the log, this tab shows About: the version, links, the update check and the changelog. |
 
 **One copy at a time:** if dropflash is already open, dropping a file on the exe or a shortcut (or "Open with", or a "Send to" shortcut) hands the file to the open copy, which comes to the front and flashes it, or only loads it if "Flash on launch" is off. Set `DROPFLASH_MULTI=1` to allow a second copy.

@@ -173,6 +173,8 @@ enum Tab {
     Read,
     Tools,
     OptionBytes,
+    /// The programming log (CSV), read-only.
+    Logs,
     Settings,
 }
 
@@ -294,6 +296,20 @@ pub struct App {
     /// The last target each probe reported, by serial, for the probe list.
     seen: HashMap<String, String>,
     was_focused: bool,
+
+    // -- Logs tab ------------------------------------------------------------
+    /// The log as last read, or why it couldn't be.
+    logs: Option<Result<proglog::LogTable, String>>,
+    /// Another CSV picked to view; `None`: this PC's log.
+    logs_other: Option<PathBuf>,
+    /// Size and time of the file when last read: reread when they change.
+    logs_stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    logs_checked: Instant,
+    logs_search: String,
+    /// "" = every result, else "pass", "fail" or "aborted".
+    logs_result: &'static str,
+    /// The row picked for details, by index in the file's rows.
+    logs_sel: Option<usize>,
 }
 
 impl App {
@@ -390,6 +406,13 @@ impl App {
             last_log_retry: std::time::Instant::now(),
             seen: HashMap::new(),
             was_focused: true,
+            logs: None,
+            logs_other: None,
+            logs_stamp: None,
+            logs_checked: Instant::now(),
+            logs_search: String::new(),
+            logs_result: "",
+            logs_sel: None,
         };
         app.file_shown = app.file.clone();
 
@@ -1408,6 +1431,18 @@ fn fit_on_screen(_ctx: &egui::Context, pos: Option<egui::Pos2>, _size: egui::Vec
 }
 
 /// Show a folder in the file manager.
+/// Show a file selected in Explorer (or open its folder elsewhere).
+fn show_in_folder(file: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", file.display())).spawn();
+    }
+    #[cfg(not(windows))]
+    if let Some(d) = file.parent() {
+        open_folder(d);
+    }
+}
+
 fn open_folder(dir: &std::path::Path) {
     #[cfg(windows)]
     let cmd = "explorer";
@@ -1619,6 +1654,7 @@ impl eframe::App for App {
                     (Tab::Read, "Read"),
                     (Tab::Tools, "Erase / Reset"),
                     (Tab::OptionBytes, "Option bytes"),
+                    (Tab::Logs, "Logs"),
                     (Tab::Settings, if update { "Settings ●" } else { "Settings" }),
                 ] {
                     let r = ui.selectable_value(&mut self.tab, t, name);
@@ -1631,6 +1667,11 @@ impl eframe::App for App {
             self.status_row(ui, &ctx);
             ui.add_space(6.0);
 
+            // The programming log gets the whole window below the status box.
+            if self.tab == Tab::Logs {
+                self.logs_ui(ui);
+                return;
+            }
             // The tab content gets the same height on every tab, so the log
             // below stays put. It scrolls if it needs more. The divider under
             // it moves it (Settings keeps its own height: it has more to show).
@@ -1650,6 +1691,7 @@ impl eframe::App for App {
                         Tab::Tools => self.tools_ui(ui, &ctx),
                         Tab::OptionBytes => self.ob_ui(ui, &ctx),
                         Tab::Settings => self.settings_ui(ui, &ctx),
+                        Tab::Logs => {}
                     });
             });
             if let Some(h) = divider(ui, top_h) {
@@ -2361,6 +2403,227 @@ impl App {
             }
         });
         ui.weak("Per-device corrections (flash size or base) go under [[overrides]] in the settings file.");
+    }
+
+    // -- Logs tab -------------------------------------------------------------
+
+    /// The CSV the Logs tab shows: this PC's log, or another one picked.
+    fn logs_file(&self) -> PathBuf {
+        self.logs_other.clone().unwrap_or_else(|| self.log_path())
+    }
+
+    /// Read the log again if it changed (or `force`). Only its size and time
+    /// are checked otherwise, so this is cheap to call every couple of seconds.
+    fn reload_logs(&mut self, force: bool) {
+        self.logs_checked = Instant::now();
+        let path = self.logs_file();
+        let stamp = std::fs::metadata(&path).ok().map(|m| (m.len(), m.modified().ok()));
+        if !force && self.logs.is_some() && stamp == self.logs_stamp {
+            return;
+        }
+        self.logs_stamp = stamp;
+        self.logs = Some(match proglog::read_log(&path) {
+            Ok(t) => Ok(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(proglog::LogTable::default()),
+            Err(e) => Err(format!("Can't read {}: {e}", path.display())),
+        });
+        if self.logs_sel.is_some_and(|i| self.logs.as_ref().and_then(|l| l.as_ref().ok()).is_none_or(|t| i >= t.rows.len())) {
+            self.logs_sel = None;
+        }
+    }
+
+    /// The programming log as a table, newest first: search it, filter by
+    /// result, click a row for every field. Read-only; it never locks the file.
+    fn logs_ui(&mut self, ui: &mut egui::Ui) {
+        if self.logs.is_none() || self.logs_checked.elapsed() > Duration::from_secs(2) {
+            self.reload_logs(false);
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        let path = self.logs_file();
+
+        ui.horizontal(|ui| {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            ui.label(RichText::new(name).strong()).on_hover_text(path.display().to_string());
+            if ui.button("Open file").on_hover_text("Opens it in its usual program (Excel, say). While Excel has it open, dropflash keeps new rows and writes them when it's closed.").clicked() {
+                open_url(&path.display().to_string());
+            }
+            if ui.button("Show in folder").clicked() {
+                show_in_folder(&path);
+            }
+            if ui.button("Other log…").on_hover_text("View another programming log, such as one from another PC").clicked()
+                && let Some(p) = rfd::FileDialog::new()
+                    .add_filter("CSV", &["csv"])
+                    .set_directory(self.s.log_folder())
+                    .pick_file()
+            {
+                self.logs_other = Some(p);
+                self.logs_sel = None;
+                self.reload_logs(true);
+            }
+            if self.logs_other.is_some() && ui.button("This PC's log").clicked() {
+                self.logs_other = None;
+                self.logs_sel = None;
+                self.reload_logs(true);
+            }
+            if ui.button("Reload").clicked() {
+                self.reload_logs(true);
+            }
+        });
+
+        let table = match &self.logs {
+            Some(Ok(t)) => t.clone(),
+            Some(Err(e)) => {
+                ui.colored_label(RED, e);
+                return;
+            }
+            None => return,
+        };
+        if table.rows.is_empty() {
+            ui.add_space(12.0);
+            ui.weak(if self.s.log_enabled {
+                "No flashes logged here yet. Each flash adds a row."
+            } else {
+                "No flashes logged here yet. The programming log is off (Settings)."
+            });
+            return;
+        }
+
+        // Filters, and what they leave.
+        let search = self.logs_search.trim().to_lowercase();
+        let shown: Vec<usize> = (0..table.rows.len())
+            .rev()
+            .filter(|&i| {
+                let r = &table.rows[i];
+                (self.logs_result.is_empty() || table.get(r, "result").eq_ignore_ascii_case(self.logs_result))
+                    && (search.is_empty() || r.iter().any(|f| f.to_lowercase().contains(&search)))
+            })
+            .collect();
+        let count = |res: &str| table.rows.iter().filter(|r| table.get(r, "result").eq_ignore_ascii_case(res)).count();
+        ui.horizontal(|ui| {
+            ui.label("Search");
+            ui.add(egui::TextEdit::singleline(&mut self.logs_search).desired_width(220.0).hint_text("file, UID, serial, error…"));
+            for (val, label) in [("", "All"), ("pass", "Pass"), ("fail", "Fail"), ("aborted", "Aborted")] {
+                ui.selectable_value(&mut self.logs_result, val, label);
+            }
+            ui.weak(format!(
+                "{} of {} rows · {} pass · {} fail",
+                shown.len(),
+                table.rows.len(),
+                count("pass"),
+                count("fail")
+            ));
+        });
+        ui.add_space(4.0);
+
+        // The columns worth a glance; the rest are in the details.
+        let time = |r: &[String]| {
+            let t = table.get(r, "timestamp_utc");
+            t.get(..19).unwrap_or(t).replace('T', " ")
+        };
+        type Col<'a> = (&'static str, f32, Box<dyn Fn(&[String]) -> String + 'a>);
+        let mut cols: Vec<Col> = vec![
+            ("Time (UTC)", 150.0, Box::new(time)),
+            ("Result", 64.0, Box::new(|r: &[String]| table.get(r, "result").to_string())),
+            ("File", 170.0, Box::new(|r: &[String]| table.get(r, "app_file").to_string())),
+            ("Device", 60.0, Box::new(|r: &[String]| table.get(r, "chip_dev_id").to_string())),
+            ("Chip UID", 230.0, Box::new(|r: &[String]| table.get(r, "chip_uid").to_string())),
+            ("Secs", 44.0, Box::new(|r: &[String]| table.get(r, "duration_s").to_string())),
+            ("Step / error", 0.0, Box::new(|r: &[String]| {
+                let (step, err) = (table.get(r, "failed_step"), table.get(r, "error"));
+                match (step.is_empty(), err.is_empty()) {
+                    (true, _) => err.lines().next().unwrap_or("").to_string(),
+                    (false, true) => step.to_string(),
+                    (false, false) => format!("{step}: {}", err.lines().next().unwrap_or("")),
+                }
+            })),
+        ];
+        // The last column takes what's left of the window (at least 240 px;
+        // the table scrolls sideways if the window is narrower than that).
+        let fixed: f32 = cols.iter().map(|c| c.1).sum();
+        if let Some(last) = cols.last_mut() {
+            last.1 = (ui.available_width() - fixed - 16.0).max(240.0);
+        }
+        let row_h = 22.0;
+        let total_w: f32 = cols.iter().map(|c| c.1).sum();
+        let details_h = if self.logs_sel.is_some() { 190.0 } else { 0.0 };
+        let font = egui::FontId::proportional(14.0);
+        let mono = egui::FontId::monospace(13.0);
+
+        let table_h = (ui.available_height() - details_h).max(row_h * 4.0);
+        egui::ScrollArea::horizontal().id_salt("logs_h").max_height(table_h).show(ui, |ui| {
+            // Header.
+            let (hr, _) = ui.allocate_exact_size(egui::vec2(total_w, row_h), egui::Sense::hover());
+            let mut x = hr.left() + 4.0;
+            for (title, w, _) in &cols {
+                ui.painter().text(egui::pos2(x, hr.center().y), egui::Align2::LEFT_CENTER, *title, font.clone(), COMMENT);
+                x += w;
+            }
+            ui.painter().hline(hr.x_range(), hr.bottom(), ui.visuals().widgets.noninteractive.bg_stroke);
+            egui::ScrollArea::vertical()
+                .id_salt("logs_v")
+                .auto_shrink([false, false])
+                .show_rows(ui, row_h, shown.len(), |ui, range| {
+                    for &i in &shown[range] {
+                        let r = &table.rows[i];
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(total_w, row_h), egui::Sense::click());
+                        let selected = self.logs_sel == Some(i);
+                        if selected {
+                            ui.painter().rect_filled(rect, 3.0, CURRENT);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, 3.0, BG_DARK);
+                        }
+                        let mut x = rect.left() + 4.0;
+                        for (title, w, get) in &cols {
+                            let text = get(r);
+                            let colour = match (*title, text.to_ascii_lowercase().as_str()) {
+                                ("Result", "pass") => GREEN,
+                                ("Result", "fail") => RED,
+                                ("Result", _) => AMBER,
+                                _ => FG,
+                            };
+                            let f = if matches!(*title, "Chip UID" | "Device") { mono.clone() } else { font.clone() };
+                            let cell = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w - 8.0, row_h));
+                            ui.painter().with_clip_rect(cell).text(
+                                egui::pos2(x, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                text,
+                                f,
+                                colour,
+                            );
+                            x += w;
+                        }
+                        if resp.clicked() {
+                            self.logs_sel = if selected { None } else { Some(i) };
+                        }
+                    }
+                });
+        });
+
+        // Every field of the picked row.
+        if let Some(r) = self.logs_sel.and_then(|i| table.rows.get(i)) {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.strong("Row details");
+                if ui.small_button("Copy row").on_hover_text("As a CSV line").clicked() {
+                    ui.ctx().copy_text(proglog::row_csv(r));
+                }
+                if ui.small_button("Close").clicked() {
+                    self.logs_sel = None;
+                }
+            });
+            egui::ScrollArea::vertical().id_salt("logs_detail").auto_shrink([false, false]).show(ui, |ui| {
+                egui::Grid::new("logs_detail_grid").num_columns(2).spacing([16.0, 2.0]).striped(true).show(ui, |ui| {
+                    for (h, v) in table.header.iter().zip(r.iter()) {
+                        if v.is_empty() {
+                            continue;
+                        }
+                        ui.label(RichText::new(h).color(COMMENT));
+                        ui.add(egui::Label::new(RichText::new(v).monospace()).selectable(true));
+                        ui.end_row();
+                    }
+                });
+            });
+        }
     }
 
     /// Under the Settings tab, where the log would be: version, links, the

@@ -147,6 +147,77 @@ fn split_csv(line: &str) -> Vec<String> {
     out
 }
 
+/// A whole CSV text as rows of fields. Quoted fields may hold commas,
+/// doubled quotes and line breaks; blank lines are skipped. Lenient: a
+/// missing closing quote just ends the field at the end of the text.
+pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut rows = vec![];
+    let mut row = vec![];
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            ('"', _) => quoted = !quoted,
+            (',', false) => row.push(std::mem::take(&mut cur)),
+            ('\r', false) => {}
+            ('\n', false) => {
+                row.push(std::mem::take(&mut cur));
+                if !(row.len() == 1 && row[0].is_empty()) {
+                    rows.push(std::mem::take(&mut row));
+                }
+                row.clear();
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() || !row.is_empty() {
+        row.push(cur);
+        rows.push(row);
+    }
+    rows
+}
+
+/// A programming log read for viewing: its header and its rows, oldest first.
+#[derive(Clone, Debug, Default)]
+pub struct LogTable {
+    pub header: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+impl LogTable {
+    /// A row's value in the named column (blank if the file has no such column).
+    pub fn get<'a>(&self, row: &'a [String], col: &str) -> &'a str {
+        self.header
+            .iter()
+            .position(|h| h == col)
+            .and_then(|i| row.get(i))
+            .map_or("", String::as_str)
+    }
+}
+
+/// Read a log for viewing. A plain shared read: it never locks the file, and
+/// works while Excel has it open.
+pub fn read_log(path: &Path) -> std::io::Result<LogTable> {
+    let bytes = std::fs::read(path)?;
+    let mut rows = parse_csv(&String::from_utf8_lossy(&bytes));
+    if rows.is_empty() {
+        return Ok(LogTable::default());
+    }
+    let header = rows.remove(0).into_iter().map(|h| h.trim().to_string()).collect();
+    Ok(LogTable { header, rows })
+}
+
+/// One row back as a CSV line (for copying).
+pub fn row_csv(row: &[String]) -> String {
+    csv_line(row.iter().map(String::as_str)).trim_end().to_string()
+}
+
 /// The header of an existing log, or `None` if the file is missing or empty.
 fn existing_header(path: &Path) -> std::io::Result<Option<Vec<String>>> {
     let f = match std::fs::File::open(path) {
@@ -602,6 +673,32 @@ mod tests {
         assert_eq!(split_csv(row)[17], "pass");
         let _ = std::fs::remove_file(&p);
         let _ = std::fs::remove_file(&p2);
+    }
+
+    #[test]
+    fn log_reads_back_with_awkward_fields() {
+        let p = temp_log("readback");
+        let a = Record { app_file: "a.hex".into(), result: "pass".into(), ..Default::default() };
+        let b = Record {
+            app_file: "b \"v2\".hex".into(),
+            result: "fail".into(),
+            error: "FAIL: b, at 43%\nError: failed to download  Sector[0]".into(),
+            ..Default::default()
+        };
+        append(&p, &a).unwrap();
+        append(&p, &b).unwrap();
+        let t = read_log(&p).unwrap();
+        assert_eq!(t.header.len(), COLUMNS.len());
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.get(&t.rows[1], "app_file"), "b \"v2\".hex");
+        assert_eq!(t.get(&t.rows[1], "error"), b.error);
+        assert_eq!(t.get(&t.rows[1], "result"), "fail");
+        assert_eq!(t.get(&t.rows[0], "no_such_column"), "");
+        assert_eq!(parse_csv(&row_csv(&t.rows[1]))[0], t.rows[1]);
+        let _ = std::fs::remove_file(&p);
+        // Blank lines and a BOM are skipped; a missing file is an error.
+        assert_eq!(parse_csv("\u{feff}x,y\r\n\r\n1,2\r\n").len(), 2);
+        assert!(read_log(&p).is_err());
     }
 
     #[test]
