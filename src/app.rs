@@ -2284,7 +2284,7 @@ impl App {
             ui.weak("Programming log is off (Settings).");
             return;
         }
-        egui::CollapsingHeader::new("Log details (optional)").id_salt("logfields").show(ui, |ui| {
+        egui::CollapsingHeader::new("Log details (optional)").id_salt("logfields").default_open(true).show(ui, |ui| {
             egui::Grid::new("logfields_grid").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 for (label, value, hint) in [
                     ("Board", &mut self.s.log_board, "board type"),
