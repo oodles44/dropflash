@@ -210,6 +210,9 @@ pub struct App {
     preempted: bool,
     /// Identify calls from the queue run in the background (no log output).
     identify_quiet: bool,
+    /// Refresh was pressed: label every probe after the scan, and log each
+    /// probe's label even if it hasn't changed.
+    identify_all: bool,
     /// A command the user asked for while a background check ran.
     queued: Option<(JobKind, Vec<String>)>,
     /// When the last automatic check (scan + Identify) started.
@@ -336,6 +339,7 @@ impl App {
             cut_short: false,
             preempted: false,
             identify_quiet: true,
+            identify_all: false,
             queued: None,
             last_auto_check: None,
             identify_at_start: true,
@@ -613,9 +617,11 @@ impl App {
                 self.blocked_probes = unusable;
                 // Label every probe with its target once, at startup. The ui
                 // loop runs this queue before a pending flash.
-                if std::mem::take(&mut self.identify_at_start) {
+                if std::mem::take(&mut self.identify_at_start) || (self.identify_all && !self.probes.is_empty()) {
                     self.identify_queue = self.probes.iter().map(|p| p.serial.clone()).collect();
                     self.identify_quiet = true;
+                } else {
+                    self.identify_all = false;
                 }
                 // Keep the current probe, else the remembered one, else the
                 // only one. Never fall back to "the first of several".
@@ -671,8 +677,11 @@ impl App {
             JobKind::Identify(sn) => {
                 let t = parse::target_summary(&out).unwrap_or_else(|| "did not answer".into());
                 // In the background, only a change is worth a log line.
-                if !job.quiet || self.seen.get(sn) != Some(&t) {
+                if !job.quiet || self.identify_all || self.seen.get(sn) != Some(&t) {
                     self.log.push(format!("-- Identify {sn}: {t}"));
+                }
+                if self.identify_queue.is_empty() {
+                    self.identify_all = false;
                 }
                 self.seen.insert(sn.clone(), t);
                 if self.selected_probe().is_some_and(|p| &p.serial == sn) {
@@ -1641,26 +1650,28 @@ impl App {
                 }
                 self.device = None;
             }
-            if ui.add_enabled(!self.busy_loud(), egui::Button::new("Refresh")).clicked() {
-                self.start(JobKind::ListProbes, cli::args_list_probes(), ctx);
-            }
+            let refreshing = self.identify_all || self.job.as_ref().is_some_and(|j| j.kind == JobKind::ListProbes && !j.quiet);
             if ui
-                .add_enabled(!self.busy_loud() && !self.probes.is_empty(), egui::Button::new("Identify"))
+                .add_enabled(!self.busy_loud() && !refreshing, egui::Button::new("Refresh"))
                 .on_hover_text(
-                    "Connects to each ST-LINK once and labels it in this list with the target it is wired to \
-                     (name and voltage, or \"no target\"). Hot-plug connects: targets are not halted or reset.",
+                    "Lists the ST-LINKs plugged in, then connects to each once and labels it in this list with \
+                     the target it is wired to (name and voltage, or \"no target\"). Hot-plug connects: \
+                     targets are not halted or reset. dropflash also does this for the selected probe by itself \
+                     when its window or the Drop Pad comes up.",
                 )
                 .clicked()
             {
                 self.make_way();
-                self.identify_queue = self.probes.iter().map(|p| p.serial.clone()).collect();
-                self.identify_quiet = false;
-                if !self.busy() {
-                    self.identify_next(ctx);
-                }
+                self.identify_all = true;
+                self.start(JobKind::ListProbes, cli::args_list_probes(), ctx);
             }
             if ui
                 .add_enabled(!self.busy_loud(), egui::Button::new("Connect / Info"))
+                .on_hover_text(
+                    "Connects to the selected probe's target with the Port, Mode, Reset and Freq settings, \
+                     the way a flash does, and reads the device details. In Normal or Under reset mode this \
+                     halts or resets the chip, so its firmware may stay stopped until a reset; Hot plug doesn't.",
+                )
                 .clicked()
             {
                 self.start(JobKind::Connect, cli::args_connect(&self.connection()), ctx);
