@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 - The status box and the Drop Pad show which step a flash is on: Connecting, Erasing, Programming, Verifying, Resetting (from the CLI's own step lines). The progress bar starts again for each step.
 - Recent files: a **Recent** menu beside Browse lists the last 10 firmware files flashed or loaded, with their folder; picking one loads it.
@@ -49,6 +51,7 @@ First public release.
 - Programming log: one CSV row per flash attempt, as described in [LOG_FORMAT.md](LOG_FORMAT.md). It includes SHA-256 hashes of the file and of the decoded image (`.hex`, `.srec`, `.bin`, `.elf`) and the chip's unique ID.
 - Dracula theme, app icon, and a remembered window size.
 
-[Unreleased]: https://github.com/oodles44/dropflash/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/oodles44/dropflash/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/oodles44/dropflash/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/oodles44/dropflash/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/oodles44/dropflash/releases/tag/v0.1.0

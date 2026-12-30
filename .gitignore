@@ -10,6 +10,8 @@
 /*.srec
 /*.csv
 /*.exe
+# Write probe for the log folder, left behind if dropflash is killed.
+/.dropflash-write-test-*
 
 # Per-PC Cargo settings (build output location).
 /.cargo/
