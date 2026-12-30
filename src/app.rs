@@ -133,6 +133,12 @@ struct Job {
     run: Running,
     lines: Vec<String>,
     progress: Option<f32>,
+    /// A background check (probe scan, Identify, UID read): its command and
+    /// output stay out of the log unless something goes wrong, and the
+    /// status box doesn't show it.
+    quiet: bool,
+    /// The command line, for the log if a quiet job fails.
+    cmd: String,
 }
 
 /// A flash attempt being logged: the row so far and when it started.
@@ -196,9 +202,18 @@ pub struct App {
     pending_flash: bool,
     /// Serials Identify has still to check, one CLI call each.
     identify_queue: Vec<String>,
-    /// Set when dropflash itself stopped an Identify call (0 V seen), so that
-    /// finish() can tell it from the user pressing Cancel.
-    identify_cut_short: bool,
+    /// Set when dropflash itself stopped a call because the probe read 0 V,
+    /// so that finish() can tell it from the user pressing Cancel.
+    cut_short: bool,
+    /// Set when dropflash stopped a background Identify to run something
+    /// the user asked for: finish() then ignores it.
+    preempted: bool,
+    /// Identify calls from the queue run in the background (no log output).
+    identify_quiet: bool,
+    /// A command the user asked for while a background check ran.
+    queued: Option<(JobKind, Vec<String>)>,
+    /// When the last automatic check (scan + Identify) started.
+    last_auto_check: Option<Instant>,
     /// Run Identify once, after the first probe scan.
     identify_at_start: bool,
     /// A dropped or forwarded file is waiting for a probe scan or Identify
@@ -318,7 +333,11 @@ impl App {
             pick_probe: false,
             pending_flash: false,
             identify_queue: vec![],
-            identify_cut_short: false,
+            cut_short: false,
+            preempted: false,
+            identify_quiet: true,
+            queued: None,
+            last_auto_check: None,
             identify_at_start: true,
             flash_requested: false,
             file_shown: String::new(),
@@ -362,7 +381,7 @@ impl App {
             app.tab = Tab::Settings;
             app.auto_flash = false;
         } else {
-            app.start(JobKind::ListProbes, cli::args_list_probes(), &cc.egui_ctx);
+            app.auto_check(&cc.egui_ctx);
         }
         app
     }
@@ -387,7 +406,57 @@ impl App {
         self.job.is_some()
     }
 
+    /// A job the user can see running (not a background check).
+    fn busy_loud(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| !j.quiet)
+    }
+
+    /// Make way for something the user asked for: a background Identify is
+    /// stopped (a hot-plug connect is safe to cut off); a probe scan or UID
+    /// read is left to finish, which takes a moment. Returns whether a
+    /// background job is still running.
+    fn make_way(&mut self) -> bool {
+        let Some(j) = self.job.as_ref().filter(|j| j.quiet) else { return false };
+        if matches!(j.kind, JobKind::Identify(_)) && !self.preempted {
+            j.run.kill();
+            self.preempted = true;
+        }
+        if self.identify_quiet {
+            self.identify_queue.clear();
+        }
+        true
+    }
+
     fn start(&mut self, kind: JobKind, args: Vec<String>, ctx: &egui::Context) {
+        // The user's request waits for a background check to get out of the way.
+        if self.make_way() {
+            self.queued = Some((kind, args));
+            ctx.request_repaint();
+            return;
+        }
+        self.start_with(kind, args, false, ctx);
+    }
+
+    /// A background check: nothing in the log or the status box unless it fails.
+    fn start_quiet(&mut self, kind: JobKind, args: Vec<String>, ctx: &egui::Context) {
+        self.start_with(kind, args, true, ctx);
+    }
+
+    /// The automatic check when dropflash starts, its window comes back or the
+    /// pad opens: list the ST-LINKs, then hot-plug read the selected probe's
+    /// target so its name and voltage are current. At most every 5 s.
+    fn auto_check(&mut self, ctx: &egui::Context) {
+        if self.busy() || self.cli.is_none() || self.pick_probe || !self.identify_queue.is_empty() {
+            return;
+        }
+        if self.last_auto_check.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        self.last_auto_check = Some(Instant::now());
+        self.start_quiet(JobKind::ListProbes, cli::args_list_probes(), ctx);
+    }
+
+    fn start_with(&mut self, kind: JobKind, args: Vec<String>, quiet: bool, ctx: &egui::Context) {
         let Some(cli) = self.cli.clone() else {
             self.outcome = Some(Outcome { ok: false, text: "CubeProgrammer CLI not found".into() });
             return;
@@ -407,32 +476,67 @@ impl App {
             self.outcome = None;
             self.s.save();
         }
-        self.log.push(String::new());
-        self.log.push(cli::display_cmd(&cli, &args));
+        let cmd = cli::display_cmd(&cli, &args);
+        if !quiet {
+            self.log.push(String::new());
+            self.log.push(cmd.clone());
+        }
         let ctx = ctx.clone();
         let run = cli::spawn(&cli, &args, move || ctx.request_repaint());
-        self.job = Some(Job { kind, run, lines: vec![], progress: None });
+        self.job = Some(Job { kind, run, lines: vec![], progress: None, quiet, cmd });
+    }
+
+    /// The probe a job talks to, if it connects to a target at all.
+    fn job_serial(&self, kind: &JobKind) -> Option<String> {
+        match kind {
+            JobKind::ListProbes => None,
+            JobKind::Identify(sn) => Some(sn.clone()),
+            _ => self.selected_probe().map(|p| p.serial.clone()),
+        }
     }
 
     fn poll(&mut self) {
         let Some(job) = self.job.as_mut() else { return };
         let mut done = None;
+        let mut target_line = false;
         while let Ok(ev) = job.run.rx.try_recv() {
             match ev {
                 cli::Event::Line(l) => {
+                    let volts = parse::line_voltage(&l);
                     // With 0 V on the probe the CLI retries for about 15 s
-                    // before it gives up. Identify only needs to know that.
-                    if matches!(job.kind, JobKind::Identify(_) | JobKind::ReadUid(_))
-                        && parse::line_voltage(&l).is_some_and(|v| v < 0.5)
-                    {
-                        self.identify_cut_short = true;
+                    // before it gives up, and nothing can work: stop it now.
+                    // Nothing has been written at that point (the voltage is
+                    // read before the connect).
+                    if job.kind != JobKind::ListProbes && volts.is_some_and(|v| v < 0.5) && !self.cut_short {
+                        self.cut_short = true;
                         job.run.kill();
                     }
+                    let lower = l.to_ascii_lowercase();
+                    target_line |= volts.is_some() || lower.contains("device id") || lower.contains("device name");
                     job.lines.push(l.clone());
-                    self.log.push(l);
+                    if !job.quiet {
+                        self.log.push(l);
+                    }
                 }
                 cli::Event::Progress(p) => job.progress = Some(p),
                 cli::Event::Done(code) => done = Some(code),
+            }
+        }
+        // Keep the probe's label and the device line current while the job
+        // runs (a flash can take a while), not only when it ends.
+        // (Identify reports when it ends: it's quick, and finish() compares
+        // with the old label.)
+        if target_line && let Some(job) = self.job.as_ref().filter(|j| !matches!(j.kind, JobKind::Identify(_))) {
+            let out = job.lines.join("\n");
+            if let (Some(sn), Some(t)) = (self.job_serial(&job.kind), parse::target_summary(&out)) {
+                let selected = self.selected_probe().is_some_and(|p| p.serial == sn);
+                self.seen.insert(sn, t);
+                let d = parse::parse_device_info(&out);
+                if selected && d.device_id.is_some() && !d.name.is_empty() {
+                    self.set_device(d);
+                } else if selected && d.device_id.is_none() {
+                    self.device = None;
+                }
             }
         }
         if let Some(code) = done {
@@ -442,8 +546,26 @@ impl App {
     }
 
     fn finish(&mut self, job: Job, code: Option<i32>) {
+        if std::mem::take(&mut self.preempted) {
+            // Stopped to make way for the user's command: nothing to report.
+            self.cut_short = false;
+            return;
+        }
+        // Stopped at 0 V: a failure, not a Cancel.
+        let cut_short = std::mem::take(&mut self.cut_short);
+        let code = if cut_short { Some(1) } else { code };
+        if cut_short && !job.quiet {
+            self.log.push("-- 0 V on the ST-LINK: stopped here rather than wait about 15 s for the CLI to give up.".into());
+        }
         let ok = code == Some(0) && !parse::has_error(&job.lines);
         let out = job.lines.join("\n");
+        // A background check that went wrong: show what it ran and said.
+        // (Identify reports through the probe's label instead.)
+        if job.quiet && !ok && !matches!(job.kind, JobKind::Identify(_)) {
+            self.log.push(String::new());
+            self.log.push(job.cmd.clone());
+            self.log.extend(job.lines.iter().cloned());
+        }
 
         // Every command that connects prints the device block, so refresh it.
         // (Identify may be talking to a probe other than the selected one.)
@@ -470,7 +592,17 @@ impl App {
             JobKind::ListProbes => {
                 let (usable, unusable): (Vec<Probe>, Vec<Probe>) =
                     parse::parse_probes(&out).into_iter().partition(Probe::usable);
-                if !unusable.is_empty() {
+                let before: Vec<&str> = self.probes.iter().map(|p| p.serial.as_str()).collect();
+                let after: Vec<&str> = usable.iter().map(|p| p.serial.as_str()).collect();
+                let changed = before != after || self.blocked_probes.len() != unusable.len();
+                // A background scan only reports a change.
+                if job.quiet && changed {
+                    self.log.push(match after.len() {
+                        0 => "No ST-LINK found".to_string(),
+                        _ => format!("ST-LINK(s): {}", after.join(", ")),
+                    });
+                }
+                if !unusable.is_empty() && (changed || !job.quiet) {
                     self.log.push(format!(
                         "{} ST-LINK(s) listed but not usable: the CLI could not open them (usually because another program has them open), so no serial number was read and dropflash cannot select them.",
                         unusable.len()
@@ -483,6 +615,7 @@ impl App {
                 // loop runs this queue before a pending flash.
                 if std::mem::take(&mut self.identify_at_start) {
                     self.identify_queue = self.probes.iter().map(|p| p.serial.clone()).collect();
+                    self.identify_quiet = true;
                 }
                 // Keep the current probe, else the remembered one, else the
                 // only one. Never fall back to "the first of several".
@@ -502,6 +635,16 @@ impl App {
                         },
                     });
                 }
+                // After a background scan, read the selected probe's target
+                // again: its power or wiring may have changed since.
+                if job.quiet
+                    && self.identify_queue.is_empty()
+                    && !self.auto_flash
+                    && let Some(sn) = now.clone()
+                {
+                    self.identify_queue = vec![sn];
+                    self.identify_quiet = true;
+                }
                 if self.auto_flash {
                     self.auto_flash = false;
                     match self.probes.len() {
@@ -516,7 +659,6 @@ impl App {
                 return;
             }
             JobKind::ReadUid(addr) => {
-                self.identify_cut_short = false;
                 if let Some(a) = self.attempt.as_mut() {
                     match proglog::parse_uid(&out, *addr) {
                         Some(uid) => a.rec.chip_uid = uid,
@@ -527,9 +669,11 @@ impl App {
                 return;
             }
             JobKind::Identify(sn) => {
-                let cut_short = std::mem::take(&mut self.identify_cut_short);
                 let t = parse::target_summary(&out).unwrap_or_else(|| "did not answer".into());
-                self.log.push(format!("-- Identify {sn}: {t}"));
+                // In the background, only a change is worth a log line.
+                if !job.quiet || self.seen.get(sn) != Some(&t) {
+                    self.log.push(format!("-- Identify {sn}: {t}"));
+                }
                 self.seen.insert(sn.clone(), t);
                 if self.selected_probe().is_some_and(|p| &p.serial == sn) {
                     let d = parse::parse_device_info(&out);
@@ -543,7 +687,7 @@ impl App {
                         self.outcome = None;
                     }
                 }
-                if code.is_none() && !cut_short {
+                if code.is_none() {
                     // Cancelled by the user.
                     self.identify_queue.clear();
                 }
@@ -662,7 +806,7 @@ impl App {
     fn start_uid_read(&mut self, addr: u32, ctx: &egui::Context) {
         let mut c = self.connection();
         c.mode = cli::ConnectMode::HotPlug;
-        self.start(JobKind::ReadUid(addr), cli::args_read_uid(&c, addr), ctx);
+        self.start_quiet(JobKind::ReadUid(addr), cli::args_read_uid(&c, addr), ctx);
         if !matches!(self.job.as_ref().map(|j| &j.kind), Some(JobKind::ReadUid(_))) {
             self.write_attempt();
         }
@@ -736,6 +880,11 @@ impl App {
     }
 
     fn do_flash(&mut self, ctx: &egui::Context) {
+        // Wait for a background check to get out of the way (logic() retries).
+        if self.make_way() {
+            self.pending_flash = true;
+            return;
+        }
         let file = PathBuf::from(self.file.trim().trim_matches('"'));
         if !file.is_file() {
             self.outcome = Some(Outcome { ok: false, text: "Pick a file to flash first".into() });
@@ -811,7 +960,11 @@ impl App {
         let mut c = self.connection();
         c.serial = Some(sn.clone());
         c.mode = cli::ConnectMode::HotPlug;
-        self.start(JobKind::Identify(sn), cli::args_connect(&c), ctx);
+        if self.identify_quiet {
+            self.start_quiet(JobKind::Identify(sn), cli::args_connect(&c), ctx);
+        } else {
+            self.start(JobKind::Identify(sn), cli::args_connect(&c), ctx);
+        }
     }
 
     /// Flash triggered by a drop or launch: ask which probe if there are several.
@@ -830,7 +983,7 @@ impl App {
         self.file = path.display().to_string();
         // A new file: whatever the status box said was about the old one.
         self.file_shown = self.file.clone();
-        if !self.busy() {
+        if !self.busy_loud() {
             self.outcome = None;
         }
         self.tab = Tab::Flash;
@@ -854,9 +1007,9 @@ impl App {
                 self.show_main(ctx);
             }
         }
-        match self.job.as_ref().map(|j| &j.kind) {
-            // A scan or Identify is quick (and often just started because the
-            // pad opened): flash when it's done.
+        match self.job.as_ref().filter(|j| !j.quiet).map(|j| &j.kind) {
+            // A background check, scan or Identify is quick (and often just
+            // started because the pad opened): flash when it's done.
             None | Some(JobKind::ListProbes | JobKind::Identify(_)) => {
                 self.flash_requested = true;
                 ctx.request_repaint();
@@ -921,9 +1074,7 @@ impl App {
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaintWhileHidden);
         ctx.request_repaint();
         // Opening the pad is like focusing the window: see what's plugged in.
-        if !self.busy() && self.cli.is_some() && !self.pick_probe && self.identify_queue.is_empty() {
-            self.start(JobKind::ListProbes, cli::args_list_probes(), ctx);
-        }
+        self.auto_check(ctx);
     }
 
     #[cfg(windows)]
@@ -1291,6 +1442,12 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_secs(3));
         }
 
+        // What the user asked for while a background check ran.
+        if !self.busy()
+            && let Some((kind, args)) = self.queued.take()
+        {
+            self.start(kind, args, ctx);
+        }
         if !self.identify_queue.is_empty() && !self.busy() {
             self.identify_next(ctx);
         }
@@ -1298,6 +1455,11 @@ impl eframe::App for App {
         if self.pending_flash && !self.busy() {
             self.pending_flash = false;
             self.do_flash(ctx);
+        }
+        // A drop or hand-off with one probe doesn't wait for a background
+        // Identify. (With several, the picker wants their labels first.)
+        if self.flash_requested && self.probes.len() <= 1 {
+            self.make_way();
         }
         if self.flash_requested && !self.busy() && self.identify_queue.is_empty() {
             self.flash_requested = false;
@@ -1321,10 +1483,8 @@ impl eframe::App for App {
 
         // Rescan probes when the window comes back into focus.
         let focused = self.main_visible && ctx.input(|i| i.focused);
-        if focused && !self.was_focused && !self.busy() && self.cli.is_some() && !self.pick_probe
-            && self.identify_queue.is_empty()
-        {
-            self.start(JobKind::ListProbes, cli::args_list_probes(), &ctx);
+        if focused && !self.was_focused {
+            self.auto_check(&ctx);
         }
         self.was_focused = focused;
 
@@ -1337,7 +1497,7 @@ impl eframe::App for App {
         // A file typed or browsed to: the old PASS/FAIL isn't about it.
         if self.file != self.file_shown {
             self.file_shown = self.file.clone();
-            if !self.busy() {
+            if !self.busy_loud() {
                 self.outcome = None;
             }
         }
@@ -1481,22 +1641,26 @@ impl App {
                 }
                 self.device = None;
             }
-            if ui.add_enabled(!self.busy(), egui::Button::new("Refresh")).clicked() {
+            if ui.add_enabled(!self.busy_loud(), egui::Button::new("Refresh")).clicked() {
                 self.start(JobKind::ListProbes, cli::args_list_probes(), ctx);
             }
             if ui
-                .add_enabled(!self.busy() && !self.probes.is_empty(), egui::Button::new("Identify"))
+                .add_enabled(!self.busy_loud() && !self.probes.is_empty(), egui::Button::new("Identify"))
                 .on_hover_text(
                     "Connects to each ST-LINK once and labels it in this list with the target it is wired to \
                      (name and voltage, or \"no target\"). Hot-plug connects: targets are not halted or reset.",
                 )
                 .clicked()
             {
+                self.make_way();
                 self.identify_queue = self.probes.iter().map(|p| p.serial.clone()).collect();
-                self.identify_next(ctx);
+                self.identify_quiet = false;
+                if !self.busy() {
+                    self.identify_next(ctx);
+                }
             }
             if ui
-                .add_enabled(!self.busy(), egui::Button::new("Connect / Info"))
+                .add_enabled(!self.busy_loud(), egui::Button::new("Connect / Info"))
                 .clicked()
             {
                 self.start(JobKind::Connect, cli::args_connect(&self.connection()), ctx);
@@ -1633,7 +1797,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
             open_main |= zone.double_clicked();
-            let confirm = self.pad_confirm && !self.busy() && !hovering;
+            let confirm = self.pad_confirm && !self.busy_loud() && !hovering;
             let (fill, text, colour) = if hovering {
                 (PURPLE, if self.s.flash_on_drop { "Drop to flash" } else { "Drop to load" }.to_string(), ON_COLOUR)
             } else if self.pick_probe {
@@ -1682,7 +1846,9 @@ impl App {
     /// a PASS/FAIL that's still showing.
     fn shown_job(&self) -> Option<&Job> {
         self.job.as_ref().filter(|j| {
-            self.outcome.is_none() || !matches!(j.kind, JobKind::ListProbes | JobKind::Identify(_) | JobKind::ReadUid(_))
+            !j.quiet
+                && (self.outcome.is_none()
+                    || !matches!(j.kind, JobKind::ListProbes | JobKind::Identify(_) | JobKind::ReadUid(_)))
         })
     }
 
@@ -1711,7 +1877,7 @@ impl App {
                 let btn = egui::Button::new(RichText::new("Flash").size(24.0).strong().color(ON_COLOUR))
                     .fill(PURPLE)
                     .min_size(egui::vec2(170.0, STATUS_HEIGHT));
-                if ui.add_enabled(!self.busy(), btn).clicked() {
+                if ui.add_enabled(!self.busy_loud(), btn).clicked() {
                     self.do_flash(ctx);
                 }
             }
@@ -1723,9 +1889,9 @@ impl App {
             let (fill, text, colour) = self.status_look(idle);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), STATUS_HEIGHT), egui::Sense::hover());
             let progress = self.shown_job().and_then(|j| j.progress);
-            let text_rect = if self.job.is_some() { rect.with_max_x(rect.right() - 84.0) } else { rect };
+            let text_rect = if self.busy_loud() { rect.with_max_x(rect.right() - 84.0) } else { rect };
             paint_status(ui, rect, text_rect, fill, &text, colour, progress, 22.0);
-            if let Some(j) = &self.job {
+            if let Some(j) = self.job.as_ref().filter(|j| !j.quiet) {
                 let b = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-80.0, 8.0), egui::vec2(72.0, 24.0));
                 if ui.put(b, egui::Button::new(RichText::new("Cancel").color(RED))).clicked() {
                     j.run.kill();
@@ -1881,21 +2047,21 @@ impl App {
         }
 
         ui.add_space(10.0);
-        if ui.add_enabled(!self.busy(), egui::Button::new("Read to file…")).clicked() {
+        if ui.add_enabled(!self.busy_loud(), egui::Button::new("Read to file…")).clicked() {
             self.do_read(ctx);
         }
     }
 
     fn tools_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            if ui.add_enabled(!self.busy(), egui::Button::new("Mass erase…")).clicked() {
+            if ui.add_enabled(!self.busy_loud(), egui::Button::new("Mass erase…")).clicked() {
                 self.confirm = Some(Confirm::MassErase);
             }
-            if ui.add_enabled(!self.busy(), egui::Button::new("Reset (software)")).clicked() {
+            if ui.add_enabled(!self.busy_loud(), egui::Button::new("Reset (software)")).clicked() {
                 self.start(JobKind::Reset, cli::args_reset(&self.connection(), false), ctx);
             }
             if ui
-                .add_enabled(!self.busy(), egui::Button::new("Reset (NRST)"))
+                .add_enabled(!self.busy_loud(), egui::Button::new("Reset (NRST)"))
                 .on_hover_text("Needs NRST wired to the probe")
                 .clicked()
             {
@@ -1906,11 +2072,11 @@ impl App {
 
     fn ob_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            if ui.add_enabled(!self.busy(), egui::Button::new("Read option bytes")).clicked() {
+            if ui.add_enabled(!self.busy_loud(), egui::Button::new("Read option bytes")).clicked() {
                 self.start(JobKind::ObDisplay, cli::args_ob_display(&self.connection()), ctx);
             }
             if ui
-                .add_enabled(!self.busy(), egui::Button::new(RichText::new("Remove read protection…").color(AMBER)))
+                .add_enabled(!self.busy_loud(), egui::Button::new(RichText::new("Remove read protection…").color(AMBER)))
                 .clicked()
             {
                 self.confirm = Some(Confirm::RdpRegress);

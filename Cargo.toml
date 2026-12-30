@@ -12,7 +12,8 @@ categories = ["embedded", "development-tools"]
 
 [dependencies]
 # glow (OpenGL) keeps the exe small; x11/wayland only matter for Linux dev builds.
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
+# clipboard: without it the log's Copy button and Ctrl+C do nothing.
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "clipboard", "x11", "wayland", "accesskit"] }
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

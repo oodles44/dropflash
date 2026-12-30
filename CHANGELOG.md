@@ -16,9 +16,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The Flash button and a fixed-size status box sit at the top of every tab. The box shows what's running (with progress), the last PASS or FAIL, or "Ready". The tab content above the log has a fixed height, so the layout no longer moves about between tabs and results.
 - Loading another file (drop, Browse, or typing) clears the PASS or FAIL, so it never looks as if the new file was flashed.
 - A file dropped while a probe scan or Identify is running now flashes when it finishes, instead of only being loaded.
+- Background checks are quiet. The probe scan when the window gets focus, the pad opens or dropflash starts, the Identify after it, and the chip-UID read after a flash no longer write their command and output to the log or show in the status box. The log gets one line when something changed (a probe came or went, a target's label changed), and the full output when a check fails. They run at most every 5 s, and they no longer grey out the buttons: a button pressed meanwhile waits for the check, or stops a background Identify.
+- After that automatic scan, the selected probe's target is read again (a hot-plug connect: no halt, no reset), so its name and voltage are current each time you come back to the window or open the pad.
+- The probe label and device line update while a command runs (as soon as the CLI prints the voltage and device), not only when it ends.
+- With 0 V on the ST-LINK, every command (Connect / Info, flash, erase, reads) now stops at once with "target not powered" instead of waiting about 15 s for the CLI to give up. A flash stopped this way is logged as `fail` at the `connect` step.
 - While the window is hidden or minimized, finished jobs, the chip-UID read and the log row are handled straight away.
 
 ### Fixed
+- The log's Copy button, and Ctrl+C on selected text, did nothing: eframe's clipboard support wasn't built in.
 - When Identify or a connect finds no target (0 V, nothing on SWD), the device line under the probe list no longer keeps showing the old chip and voltage. It says "no target" instead, and a result banner about the old chip is cleared.
 - A window left as a sliver after a remote-desktop reconnect is put back to its saved size. If Explorer restarts, the tray icon comes back.
 ## [0.1.1] - 2026-12-29
