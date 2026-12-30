@@ -1,4 +1,5 @@
-"""Draws dropflash's icon (Dracula colours: a drop with a lightning bolt).
+"""Draws dropflash's icon (Dracula colours: a drop with a lightning bolt, no
+background tile, filling the whole square so it reads at small sizes).
 
 Usage: python make_icon.py <out_dir>
 Writes icon.png (256 px, the window icon) and icon.ico (16-256 px, embedded in
@@ -10,7 +11,7 @@ from PIL import Image, ImageDraw
 
 out = sys.argv[1]
 S = 1024                      # draw big, then downscale (antialiasing)
-BG, BG_EDGE = (0x28, 0x2a, 0x36), (0x44, 0x47, 0x5a)
+BG = (0x28, 0x2a, 0x36)
 PURPLE, PINK, YELLOW = (0xbd, 0x93, 0xf9), (0xff, 0x79, 0xc6), (0xf1, 0xfa, 0x8c)
 
 def render(size):
@@ -19,17 +20,23 @@ def render(size):
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     u = n / 100.0             # design units: 0..100
-    # Background tile.
-    m = 2 * u
-    d.rounded_rectangle([m, m, n - m, n - m], radius=18 * u, fill=BG, outline=BG_EDGE, width=max(1, round(2.5 * u)))
-    # Teardrop: tip up. Classic curve x = sin t * sin^m(t/2), y = cos t.
-    cx, cy, rx, ry = 50 * u, 52 * u, 34 * u, 44 * u
-    pts = []
-    for i in range(400):
-        t = 2 * math.pi * i / 400
-        x = math.sin(t) * math.sin(t / 2) ** 1.0
-        y = -math.cos(t)
-        pts.append((cx + rx * x, cy + ry * y))
+    # Teardrop: tip up, as tall as the icon allows (the old tile's drop was
+    # 34 x 44 units; same proportions, scaled by sc).
+    # Classic curve x = sin t * sin^m(t/2), y = cos t.
+    sc = 48 / 44
+    cx, cy, rx, ry = 50 * u, 50 * u, 34 * sc * u, 44 * sc * u
+    def drop(grow):
+        out = []
+        for i in range(400):
+            t = 2 * math.pi * i / 400
+            x = math.sin(t) * math.sin(t / 2) ** 1.0
+            y = -math.cos(t)
+            out.append((cx + (rx + grow) * x, cy + (ry + grow) * y))
+        return out
+    pts = drop(-1.4 * u)
+    # A thin dark rim (a slightly bigger drop behind) keeps the edge clear on
+    # light taskbars.
+    d.polygon(drop(0), fill=BG)
     # Vertical gradient purple -> pink, masked by the drop shape.
     grad = Image.new("RGBA", (n, n))
     gd = ImageDraw.Draw(grad)
@@ -43,7 +50,7 @@ def render(size):
     img.paste(grad, (0, 0), mask)
     # Lightning bolt in the round part of the drop.
     bolt = [(56, 34), (38, 62), (49, 62), (44, 82), (64, 52), (53, 52), (58, 34)]
-    bolt = [(cx + (x - 50) * u * 1.25, cy + (y - 58) * u * 1.25 + 4 * u) for x, y in bolt]
+    bolt = [(cx + (x - 50) * u * 1.25 * sc, cy + ((y - 58) * 1.25 + 2) * u * sc) for x, y in bolt]
     d.polygon(bolt, fill=YELLOW, outline=BG, width=max(1, round(2.2 * u)))
     return img.resize((size, size), Image.LANCZOS)
 

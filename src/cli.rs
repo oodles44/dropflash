@@ -197,6 +197,16 @@ pub fn args_connect(c: &Connection) -> Vec<String> {
 /// Connect / Info: connect and read the device, then let the core run again.
 /// A Normal or Under-reset connect leaves it halted when the CLI exits; a
 /// hot-plug connect never stopped it.
+/// File types the CLI can program (`-d`), by extension, lower case.
+pub const FLASH_EXTENSIONS: &[&str] = &["hex", "elf", "axf", "out", "bin", "srec", "s19", "s28", "s37", "mot"];
+
+/// Can this file be flashed, going by its extension (case ignored)?
+pub fn can_flash(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| FLASH_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
 pub fn args_connect_info(c: &Connection) -> Vec<String> {
     let mut a = c.args();
     if c.mode != ConnectMode::HotPlug {
@@ -459,6 +469,16 @@ fn clean(raw: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flashable_extensions() {
+        use std::path::Path;
+        for ok in ["a.hex", "B.HEX", r"C:\fw\app.elf", "x.bin", "y.srec", "z.s19", "w.axf"] {
+            assert!(super::can_flash(Path::new(ok)), "{ok}");
+        }
+        for bad in ["notes.txt", "log.csv", "app", "fw.hex.bak", "pic.png", ".hex"] {
+            assert!(!super::can_flash(Path::new(bad)), "{bad}");
+        }
+    }
     use super::*;
 
     /// Real bytes from 2.23.0 on Windows (`-ob displ`): CRLF line ends and a

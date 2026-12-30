@@ -40,7 +40,7 @@ dropflash.exe --auto fw.hex   flash immediately even if "Flash on launch" is off
 | Logs | The programming log as a table, newest first: search, filter by result, click a row for all its fields. It never locks the file (Excel can have it open). Open file, Show in folder, or view another PC's log. |
 | Settings | CLI path (empty = auto-detect), Flash on launch, Live status, tray and Drop Pad options, and the programming log. Instead of the log, this tab shows About: the version, links, the update check and the changelog. |
 
-**Dropping a file on the window:** while you drag a file over the window, it shows what a drop will do. Above the divider the file is only loaded; below it, the file is loaded and flashed.
+**Dropping a file on the window:** while you drag a file over the window, it shows what a drop will do. Above the divider the file is only loaded; below it, the file is loaded and flashed. Only firmware files are taken (`.hex`, `.elf`, `.axf`, `.out`, `.bin`, `.srec`, `.s19`, `.s28`, `.s37`, `.mot`); anything else is refused.
 
 **One copy at a time:** if dropflash is already open, dropping a file on the exe or a shortcut (or "Open with", or a "Send to" shortcut) hands the file to the open copy, which comes to the front and flashes it, or only loads it if "Flash on launch" is off. Set `DROPFLASH_MULTI=1` to allow a second copy.
 

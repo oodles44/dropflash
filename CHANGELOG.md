@@ -5,14 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Added
 - **Logs** tab: the programming log as a table, newest first, with search, a pass/fail/aborted filter and counts. Click a row for every field (Copy row gives it as a CSV line). It reads the file without locking it, so it works while Excel has it open, and picks up new rows by itself. Open file, Show in folder, and Other log… to view another PC's log.
 
 ### Changed
 - Dropping a file on the window: the upper part (above the divider) loads it, the lower part loads and flashes it. A faded overlay shows the two zones and lights up the one under the pointer while you drag. This replaces the "flash on drop" setting.
 - A file dropped on the Drop Pad always flashes.
+- New icon: the drop alone, as big as the icon allows, with no background tile, so the drop and bolt are easier to see in the tray and taskbar.
 
 ### Fixed
+- Any file could be loaded and flashed. Only firmware files are taken now (`.hex`, `.elf`, `.axf`, `.out`, `.bin`, `.srec`, `.s19`, `.s28`, `.s37`, `.mot`): another file dropped on the window or the pad, or handed over at launch, is refused with a message, and the drag overlay turns red while it's over the window or pad.
 - Cancelling a flash logged the attempt as `fail` instead of `aborted` (on Windows a stopped CLI reports exit code 1).
 
 ## [0.2.0] - 2026-12-30
@@ -63,7 +67,8 @@ First public release.
 - Programming log: one CSV row per flash attempt, as described in [LOG_FORMAT.md](LOG_FORMAT.md). It includes SHA-256 hashes of the file and of the decoded image (`.hex`, `.srec`, `.bin`, `.elf`) and the chip's unique ID.
 - Dracula theme, app icon, and a remembered window size.
 
-[Unreleased]: https://github.com/oodles44/dropflash/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/oodles44/dropflash/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/oodles44/dropflash/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/oodles44/dropflash/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/oodles44/dropflash/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/oodles44/dropflash/releases/tag/v0.1.0

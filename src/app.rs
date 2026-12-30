@@ -987,6 +987,12 @@ impl App {
             self.outcome = Some(Outcome { ok: false, text: "Pick a file to flash first".into() });
             return;
         }
+        if !cli::can_flash(&file) {
+            let text = format!("{} isn't a firmware file", file_name(&self.file));
+            self.log.push(format!("Not flashing {}: dropflash flashes {}.", file.display(), ext_list()));
+            self.outcome = Some(Outcome { ok: false, text });
+            return;
+        }
         let bin_address = parse::parse_number(&self.s.bin_address).unwrap_or(DEFAULT_BASE);
         // Logging: hash the file and make sure the log can be written before
         // touching the chip, so no attempt goes unlogged.
@@ -1078,6 +1084,18 @@ impl App {
     /// launch. `flash`: flash it now (per the settings); otherwise just load
     /// it (the pad then offers a Flash button).
     fn open_file(&mut self, path: PathBuf, flash: bool, src: Source, ctx: &egui::Context) {
+        if !cli::can_flash(&path) {
+            // Not firmware: keep the file that was loaded, and say why.
+            let text = format!("{} isn't a firmware file", file_name(&path.display().to_string()));
+            self.log.push(format!("{text}: dropflash flashes {}.", ext_list()));
+            if !self.busy_loud() {
+                self.outcome = Some(Outcome { ok: false, text });
+            }
+            if src == Source::Launch && !self.main_visible {
+                self.show_main(ctx);
+            }
+            return;
+        }
         self.file = path.display().to_string();
         self.s.add_recent(&self.file.clone());
         // A new file: whatever the status box said was about the old one.
@@ -1501,6 +1519,11 @@ fn divider(ui: &mut egui::Ui, top_h: f32) -> Option<f32> {
     r.dragged().then(|| top_h + r.drag_delta().y)
 }
 
+/// The flashable extensions, for messages: ".hex, .elf, …".
+fn ext_list() -> String {
+    cli::FLASH_EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ")
+}
+
 /// Where the pointer is during a file drag, in this window's points.
 fn drag_pointer(ctx: &egui::Context) -> Option<egui::Pos2> {
     #[cfg(windows)]
@@ -1769,6 +1792,19 @@ impl App {
     }
 
     fn drop_overlay(&self, ctx: &egui::Context) {
+        // Windows names the dragged file: say so now if it can't be flashed.
+        let wrong = ctx.input(|i| i.raw.hovered_files.first().and_then(|f| f.path.clone()))
+            .filter(|p| !cli::can_flash(p));
+        if let Some(p) = wrong {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_overlay")));
+            let zone = ctx.content_rect().shrink(6.0);
+            painter.rect(zone, 8.0, Color32::from_black_alpha(170), egui::Stroke::new(2.0, RED), egui::StrokeKind::Inside);
+            let c = zone.center();
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            painter.text(c - egui::vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, format!("{name} isn't a firmware file"), egui::FontId::proportional(26.0), RED);
+            painter.text(c + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, ext_list(), egui::FontId::proportional(14.0), FG);
+            return;
+        }
         let (load, flash) = self.drop_zones(ctx);
         let on_flash = self.drop_flashes(ctx);
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_overlay")));
@@ -2014,7 +2050,11 @@ impl App {
             }
             open_main |= zone.double_clicked();
             let confirm = self.pad_confirm && !self.busy_loud() && !hovering;
-            let (fill, text, colour) = if hovering {
+            let wrong = ctx.input(|i| i.raw.hovered_files.first().and_then(|f| f.path.clone()))
+                .is_some_and(|p| !cli::can_flash(&p));
+            let (fill, text, colour) = if hovering && wrong {
+                (RED, "Not a firmware file".to_string(), ON_COLOUR)
+            } else if hovering {
                 (PURPLE, "Drop to flash".to_string(), ON_COLOUR)
             } else if self.pick_probe {
                 (CURRENT, "Choose an ST-LINK in the main window".to_string(), FG)
@@ -2173,7 +2213,7 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(ui.available_width() - 170.0));
             if ui.button("Browse…").clicked()
                 && let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Firmware", &["hex", "elf", "bin", "srec", "s19", "axf", "out"])
+                    .add_filter("Firmware", cli::FLASH_EXTENSIONS)
                     .add_filter("All files", &["*"])
                     .pick_file()
                 {
