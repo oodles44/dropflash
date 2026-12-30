@@ -17,6 +17,8 @@ pub enum Event {
     Open,
     /// Menu: show or hide the Drop Pad.
     TogglePad,
+    /// Menu: turn "close to tray" on or off.
+    ToggleCloseToTray,
     /// Menu: open the release page of the newer version.
     OpenUpdate,
     /// Menu: quit dropflash.
@@ -28,6 +30,8 @@ pub enum Event {
 pub struct State {
     pub tip: String,
     pub pad_open: bool,
+    /// Closing the window keeps dropflash in the tray (a ticked menu item).
+    pub close_to_tray: bool,
     /// A newer release, e.g. "0.3.0".
     pub update: Option<String>,
 }
@@ -106,6 +110,8 @@ mod imp {
     const CMD_OPEN: usize = 1;
     const CMD_PAD: usize = 2;
     const CMD_UPDATE: usize = 3;
+    const CMD_CLOSE_TRAY: usize = 4;
+    const MF_CHECKED: u32 = 0x0008;
     const CMD_QUIT: usize = 9;
 
     #[repr(C)]
@@ -601,6 +607,8 @@ mod imp {
         let mut items: Vec<(usize, String)> = vec![
             (CMD_OPEN, "Open dropflash".into()),
             (CMD_PAD, if state.pad_open { "Hide Drop Pad" } else { "Show Drop Pad" }.into()),
+            (0, String::new()),
+            (CMD_CLOSE_TRAY, "Closing the window keeps dropflash in the tray".into()),
         ];
         if let Some(v) = &state.update {
             items.push((0, String::new()));
@@ -620,7 +628,8 @@ mod imp {
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 } else {
                     let w = wide(text);
-                    AppendMenuW(menu, MF_STRING, *id, w.as_ptr());
+                    let check = if *id == CMD_CLOSE_TRAY && state.close_to_tray { MF_CHECKED } else { 0 };
+                    AppendMenuW(menu, MF_STRING | check, *id, w.as_ptr());
                 }
             }
             SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
@@ -635,6 +644,7 @@ mod imp {
             CMD_OPEN => send(Event::Open),
             CMD_PAD => send(Event::TogglePad),
             CMD_UPDATE => send(Event::OpenUpdate),
+            CMD_CLOSE_TRAY => send(Event::ToggleCloseToTray),
             CMD_QUIT => send(Event::Quit),
             _ => {}
         }

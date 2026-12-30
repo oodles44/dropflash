@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.2.0] - 2026-12-30
 
 ### Added
+- The divider above the log (or, on Settings, above About) can be dragged to give the tab or the log more room. Settings keeps its own split. Both are remembered.
+- The tray icon's right-click menu has a ticked "Closing the window keeps dropflash in the tray" item, to turn closing to the tray off or on without opening Settings.
 - The status box and the Drop Pad show which step a flash is on: Connecting, Erasing, Programming, Verifying, Resetting (from the CLI's own step lines). The progress bar starts again for each step.
 - Recent files: a **Recent** menu beside Browse lists the last 10 firmware files flashed or loaded, with their folder; picking one loads it.
 - Live status (Settings, off by default): while the window or the Drop Pad is showing and nothing runs, the ST-LINKs are listed every 2 s and their targets read every 10 s.

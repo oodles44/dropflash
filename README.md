@@ -41,7 +41,7 @@ dropflash.exe --auto fw.hex   flash immediately even if "Flash on launch" is off
 
 **One copy at a time:** if dropflash is already open, dropping a file on the exe or a shortcut (or "Open with", or a "Send to" shortcut) hands the file to the open copy, which comes to the front and flashes it, or only loads it if "Flash on launch" is off. Set `DROPFLASH_MULTI=1` to allow a second copy.
 
-The Flash button and a status box sit at the top on every tab and never change size: it says what's running and which step a flash is on (Erasing, Programming, Verifying…, with a progress bar), the last PASS or FAIL, or that it's ready. Loading another file clears a PASS or FAIL, so it never looks as if the new file was flashed. **Recent** beside Browse lists the last 10 files flashed or loaded.
+The Flash button and a status box sit at the top on every tab and never change size: it says what's running and which step a flash is on (Erasing, Programming, Verifying…, with a progress bar), the last PASS or FAIL, or that it's ready. Loading another file clears a PASS or FAIL, so it never looks as if the new file was flashed. **Recent** beside Browse lists the last 10 files flashed or loaded. Drag the divider above the log to give the tab or the log more room.
 
 **Live status** (Settings, off by default) keeps the probe list and target voltages current while the window or the Drop Pad is showing: the ST-LINKs are listed every 2 s and their targets read (hot plug, no halt) every 10 s. While dropflash has a probe open, CubeIDE or CubeProgrammer can't, so they may occasionally find it busy.
 

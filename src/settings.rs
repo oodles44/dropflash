@@ -51,6 +51,10 @@ pub struct Settings {
     pub live_status: bool,
     /// Firmware files flashed or loaded lately, newest first.
     pub recent_files: Vec<String>,
+    /// Height of the tab content above the log (dragged by the divider),
+    /// and of the Settings tab above About.
+    pub split: f32,
+    pub settings_split: f32,
     /// Per-device corrections for when the detected values are wrong.
     pub overrides: Vec<DeviceOverride>,
 }
@@ -108,6 +112,8 @@ impl Default for Settings {
             check_updates: true,
             live_status: false,
             recent_files: Vec::new(),
+            split: 300.0,
+            settings_split: 560.0,
             overrides: Vec::new(),
         }
     }

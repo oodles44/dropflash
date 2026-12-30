@@ -1114,9 +1114,10 @@ impl App {
             t.notify(
                 "dropflash is still running",
                 if self.s.drop_pad {
-                    "Click the tray icon for the Drop Pad, double-click for the window. Quit is on its right-click menu."
+                    "Click the tray icon for the Drop Pad, double-click for the window. Its right-click menu has Quit, \
+                     and turns off closing to the tray."
                 } else {
-                    "Click the tray icon to open it again. Quit is on its right-click menu."
+                    "Click the tray icon to open it again. Its right-click menu has Quit, and turns off closing to the tray."
                 },
             );
         }
@@ -1190,6 +1191,10 @@ impl App {
             }
             E::DragHover => self.show_main(ctx),
             E::TogglePad => self.toggle_pad(ctx),
+            E::ToggleCloseToTray => {
+                self.s.close_to_tray = !self.s.close_to_tray;
+                self.s.save();
+            }
             E::OpenUpdate => {
                 if let Some(v) = self.update_available() {
                     open_url(&update::release_url(&v));
@@ -1214,7 +1219,12 @@ impl App {
             _ => String::new(),
         };
         let tip = if status.is_empty() { title_base() } else { format!("{}\n{status}", title_base()) };
-        t.set_state(&tray::State { tip, pad_open: self.pad_open, update: self.update_available() });
+        t.set_state(&tray::State {
+            tip,
+            pad_open: self.pad_open,
+            close_to_tray: self.s.close_to_tray,
+            update: self.update_available(),
+        });
     }
 
     /// The pad that came up for a drag over the tray icon goes away again
@@ -1429,11 +1439,27 @@ fn file_name(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The divider between the tab content and the log (or About): drag it to
+/// give one more room. Returns the new tab height while it is dragged.
+fn divider(ui: &mut egui::Ui, top_h: f32) -> Option<f32> {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::drag());
+    let r = r.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("Drag to resize");
+    let hot = r.hovered() || r.dragged();
+    let stroke = if hot { egui::Stroke::new(2.0, PURPLE) } else { ui.visuals().widgets.noninteractive.bg_stroke };
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    // A grip in the middle says it moves.
+    let c = rect.center();
+    for dx in [-8.0, 0.0, 8.0] {
+        ui.painter().circle_filled(c + egui::vec2(dx, 0.0), 1.8, if hot { PURPLE } else { COMMENT });
+    }
+    r.dragged().then(|| top_h + r.drag_delta().y)
+}
+
 /// The log always keeps at least this much height under the tab content.
 const LOG_MIN_HEIGHT: f32 = 150.0;
-/// The tab content's fixed height, whichever tab is showing (it scrolls if
-/// it needs more), so the log below never jumps about.
-const TAB_HEIGHT: f32 = 300.0;
+/// The tab content's least height; the user sets the rest by dragging the
+/// divider above the log.
+const TAB_MIN_HEIGHT: f32 = 80.0;
 /// The status box (and the Flash button beside it) never changes size.
 const STATUS_HEIGHT: f32 = 64.0;
 
@@ -1606,9 +1632,11 @@ impl eframe::App for App {
             ui.add_space(6.0);
 
             // The tab content gets the same height on every tab, so the log
-            // below stays put. It scrolls if it needs more.
+            // below stays put. It scrolls if it needs more. The divider under
+            // it moves it (Settings keeps its own height: it has more to show).
             let room = ui.available_height() - LOG_MIN_HEIGHT - 24.0;
-            let top_h = TAB_HEIGHT.min(room).max(80.0);
+            let saved = if self.tab == Tab::Settings { self.s.settings_split } else { self.s.split };
+            let top_h = saved.min(room).max(TAB_MIN_HEIGHT);
             let width = ui.available_width();
             ui.allocate_ui_with_layout(egui::vec2(width, top_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_min_size(egui::vec2(width, top_h));
@@ -1624,7 +1652,14 @@ impl eframe::App for App {
                         Tab::Settings => self.settings_ui(ui, &ctx),
                     });
             });
-            ui.separator();
+            if let Some(h) = divider(ui, top_h) {
+                let h = h.min(room).max(TAB_MIN_HEIGHT);
+                if self.tab == Tab::Settings {
+                    self.s.settings_split = h;
+                } else {
+                    self.s.split = h;
+                }
+            }
             // Settings has no use for the log: About and the changelog go there.
             if self.tab == Tab::Settings {
                 self.about_ui(ui, &ctx);
