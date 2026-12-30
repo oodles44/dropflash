@@ -46,11 +46,18 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Look for a newer release on GitHub at startup and once a day.
     pub check_updates: bool,
+    /// While the window or the Drop Pad is showing and nothing runs: list the
+    /// ST-LINKs every 2 s and read their targets every 10 s.
+    pub live_status: bool,
+    /// Firmware files flashed or loaded lately, newest first.
+    pub recent_files: Vec<String>,
     /// Per-device corrections for when the detected values are wrong.
     pub overrides: Vec<DeviceOverride>,
 }
 
 pub const DEFAULT_WINDOW: [f32; 2] = [950.0, 1140.0];
+/// How many recent firmware files the Flash tab remembers.
+pub const MAX_RECENT: usize = 10;
 pub const MIN_WINDOW: [f32; 2] = [560.0, 520.0];
 /// The Drop Pad's size in points.
 pub const PAD_SIZE: [f32; 2] = [300.0, 150.0];
@@ -99,6 +106,8 @@ impl Default for Settings {
             drop_pad: true,
             close_to_tray: true,
             check_updates: true,
+            live_status: false,
+            recent_files: Vec::new(),
             overrides: Vec::new(),
         }
     }
@@ -171,6 +180,18 @@ fn exe_dir_writable() -> Option<&'static PathBuf> {
 }
 
 impl Settings {
+    /// Put `path` at the top of the recent files (once; Windows paths
+    /// compare without case), keeping the newest `MAX_RECENT`.
+    pub fn add_recent(&mut self, path: &str) {
+        let path = path.trim().trim_matches('"');
+        if path.is_empty() {
+            return;
+        }
+        self.recent_files.retain(|p| !p.eq_ignore_ascii_case(path));
+        self.recent_files.insert(0, path.to_string());
+        self.recent_files.truncate(MAX_RECENT);
+    }
+
     pub fn save(&self) {
         let _ = std::fs::create_dir_all(config_dir());
         if let Ok(s) = toml::to_string_pretty(self) {
@@ -205,6 +226,22 @@ mod tests {
         assert!(!s.verify);
         assert_eq!(s.window_size, DEFAULT_WINDOW);
         assert!(s.drop_pad && s.close_to_tray && s.check_updates);
+    }
+
+    #[test]
+    fn recent_files_newest_first_without_repeats() {
+        let mut s = Settings::default();
+        for i in 0..MAX_RECENT + 3 {
+            s.add_recent(&format!("C:\\fw\\{i}.hex"));
+        }
+        assert_eq!(s.recent_files.len(), MAX_RECENT);
+        s.add_recent("\"c:\\FW\\5.hex\"");
+        assert_eq!(s.recent_files[0], "c:\\FW\\5.hex");
+        assert_eq!(s.recent_files.iter().filter(|p| p.eq_ignore_ascii_case("C:\\fw\\5.hex")).count(), 1);
+        // Saved and loaded back with the overrides table after it.
+        s.overrides.push(DeviceOverride::default());
+        let back: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.recent_files, s.recent_files);
     }
 
     #[test]

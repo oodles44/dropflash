@@ -120,8 +120,15 @@ fn paint_status(
         n if n > 50 => size * 0.75,
         _ => size,
     };
-    let font = egui::FontId::proportional(size);
-    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, colour, text_rect.width() - 20.0);
+    // A second line (the step a flash is on) is set smaller.
+    let (head, tail) = text.split_once('\n').map_or((text, None), |(h, t)| (h, Some(t)));
+    let mut job = egui::text::LayoutJob::default();
+    let fmt = |s: f32| egui::TextFormat::simple(egui::FontId::proportional(s), colour);
+    job.append(head, 0.0, fmt(size));
+    if let Some(t) = tail {
+        job.append(&format!("\n{t}"), 0.0, fmt((size * 0.72).max(13.0)));
+    }
+    job.wrap.max_width = text_rect.width() - 20.0;
     job.halign = egui::Align::Center;
     let galley = painter.layout_job(job);
     let pos = egui::pos2(text_rect.center().x, text_rect.center().y - galley.size().y / 2.0);
@@ -139,6 +146,8 @@ struct Job {
     quiet: bool,
     /// The command line, for the log if a quiet job fails.
     cmd: String,
+    /// The step the CLI says it's on (Erasing, Programming, Verifying…).
+    phase: Option<&'static str>,
 }
 
 /// A flash attempt being logged: the row so far and when it started.
@@ -217,6 +226,11 @@ pub struct App {
     queued: Option<(JobKind, Vec<String>)>,
     /// When the last automatic check (scan + Identify) started.
     last_auto_check: Option<Instant>,
+    /// The quiet scan running now is the first half of an automatic check:
+    /// read the targets after it. (A Live status scan alone doesn't.)
+    scan_then_identify: bool,
+    /// When Live status last listed the ST-LINKs.
+    last_live_scan: Instant,
     /// Run Identify once, after the first probe scan.
     identify_at_start: bool,
     /// A dropped or forwarded file is waiting for a probe scan or Identify
@@ -342,6 +356,8 @@ impl App {
             identify_all: false,
             queued: None,
             last_auto_check: None,
+            scan_then_identify: false,
+            last_live_scan: Instant::now(),
             identify_at_start: true,
             flash_requested: false,
             file_shown: String::new(),
@@ -458,7 +474,35 @@ impl App {
             return;
         }
         self.last_auto_check = Some(Instant::now());
+        self.last_live_scan = Instant::now();
+        self.scan_then_identify = true;
         self.start_quiet(JobKind::ListProbes, cli::args_list_probes(), ctx);
+    }
+
+    /// Live status (a setting): while the window or the pad is up and nothing
+    /// runs, list the ST-LINKs every 2 s (USB only, targets untouched) and
+    /// read their targets every 10 s.
+    fn live_tick(&mut self, ctx: &egui::Context) {
+        if !self.s.live_status {
+            return;
+        }
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        if !(self.pad_open || (self.main_visible && !minimized)) {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+        if self.busy() || self.cli.is_none() || self.pick_probe || !self.identify_queue.is_empty()
+            || self.queued.is_some() || self.pending_flash || self.flash_requested || self.pending_uid.is_some()
+        {
+            return;
+        }
+        if self.last_auto_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+            self.auto_check(ctx);
+        } else if self.last_live_scan.elapsed() >= Duration::from_secs(2) {
+            self.last_live_scan = Instant::now();
+            self.scan_then_identify = false;
+            self.start_quiet(JobKind::ListProbes, cli::args_list_probes(), ctx);
+        }
     }
 
     fn start_with(&mut self, kind: JobKind, args: Vec<String>, quiet: bool, ctx: &egui::Context) {
@@ -488,7 +532,7 @@ impl App {
         }
         let ctx = ctx.clone();
         let run = cli::spawn(&cli, &args, move || ctx.request_repaint());
-        self.job = Some(Job { kind, run, lines: vec![], progress: None, quiet, cmd });
+        self.job = Some(Job { kind, run, lines: vec![], progress: None, quiet, cmd, phase: None });
     }
 
     /// The probe a job talks to, if it connects to a target at all.
@@ -515,6 +559,13 @@ impl App {
                     if job.kind != JobKind::ListProbes && volts.is_some_and(|v| v < 0.5) && !self.cut_short {
                         self.cut_short = true;
                         job.run.kill();
+                    }
+                    if let Some(ph) = parse::line_phase(&l) {
+                        // Each step's progress bar starts again from 0.
+                        if job.phase != Some(ph) {
+                            job.progress = None;
+                        }
+                        job.phase = Some(ph);
                     }
                     let lower = l.to_ascii_lowercase();
                     target_line |= volts.is_some() || lower.contains("device id") || lower.contains("device name");
@@ -645,7 +696,7 @@ impl App {
                 // After a background scan, read every probe's target again
                 // (selected first): power or wiring may have changed since.
                 // Probes another program has open aren't in the list.
-                if job.quiet && self.identify_queue.is_empty() && !self.auto_flash {
+                if job.quiet && std::mem::take(&mut self.scan_then_identify) && self.identify_queue.is_empty() && !self.auto_flash {
                     let mut q: Vec<String> = self.probes.iter().map(|p| p.serial.clone()).collect();
                     if let Some(sn) = &now {
                         q.retain(|s| s != sn);
@@ -947,6 +998,7 @@ impl App {
             });
         }
         self.s.last_file = file.display().to_string();
+        self.s.add_recent(&self.s.last_file.clone());
         let opts = FlashOpts {
             file,
             bin_address,
@@ -993,6 +1045,7 @@ impl App {
     /// it (the pad then offers a Flash button).
     fn open_file(&mut self, path: PathBuf, flash: bool, src: Source, ctx: &egui::Context) {
         self.file = path.display().to_string();
+        self.s.add_recent(&self.file.clone());
         // A new file: whatever the status box said was about the old one.
         self.file_shown = self.file.clone();
         if !self.busy_loud() {
@@ -1303,6 +1356,15 @@ fn pick_probe_index(probes: &[Probe], want: &str) -> Option<usize> {
 }
 
 /// A probe's list entry, plus the last target it reported, if any.
+/// A recent file in the menu: its name, then the folder it's in.
+fn recent_label(p: &str) -> String {
+    let path = std::path::Path::new(p);
+    match path.parent().and_then(|d| d.file_name()) {
+        Some(d) => format!("{}   ({})", file_name(p), d.to_string_lossy()),
+        None => file_name(p),
+    }
+}
+
 fn probe_label(p: &Probe, seen: &HashMap<String, String>) -> String {
     match seen.get(&p.serial) {
         Some(t) => format!("{}  ·  {t}", p.label()),
@@ -1483,6 +1545,7 @@ impl eframe::App for App {
             self.show_main(ctx);
         }
 
+        self.live_tick(ctx);
         self.watch_peek(ctx);
         self.guard_window_size(ctx);
         self.poll_update(ctx);
@@ -1876,7 +1939,12 @@ impl App {
                 k => k.doing().to_string(),
             };
             let pct = j.progress.map(|p| format!("  {:.0}%", p * 100.0)).unwrap_or_default();
-            (CURRENT, format!("{what}…{pct}"), FG)
+            // The step on a line of its own, under what's running.
+            let text = match j.phase {
+                Some(ph) => format!("{what}\n{ph}…{pct}"),
+                None => format!("{what}…{pct}"),
+            };
+            (CURRENT, text, FG)
         } else if let Some(o) = &self.outcome {
             (if o.ok { GREEN } else { RED }, o.text.clone(), ON_COLOUR)
         } else {
@@ -1925,10 +1993,46 @@ impl App {
         });
     }
 
+    /// Recent firmware files: pick one to load it (it doesn't flash).
+    fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        let mut pick = None;
+        let mut clear = false;
+        ui.add_enabled_ui(!self.s.recent_files.is_empty(), |ui| {
+            ui.menu_button("Recent…", |ui| {
+                for p in &self.s.recent_files {
+                    let exists = std::path::Path::new(p).is_file();
+                    let r = ui
+                        .add_enabled(exists, egui::Button::new(recent_label(p)))
+                        .on_hover_text(p.as_str())
+                        .on_disabled_hover_text(format!("{p}\n(not found)"));
+                    if r.clicked() {
+                        pick = Some(p.clone());
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Clear list").clicked() {
+                    clear = true;
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Firmware files flashed or loaded lately");
+        });
+        if let Some(p) = pick {
+            self.file = p.clone();
+            self.s.add_recent(&p);
+        }
+        if clear {
+            self.s.recent_files.clear();
+            self.s.save();
+        }
+    }
+
     fn flash_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("File");
-            ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(ui.available_width() - 90.0));
+            ui.add(egui::TextEdit::singleline(&mut self.file).desired_width(ui.available_width() - 170.0));
             if ui.button("Browse…").clicked()
                 && let Some(p) = rfd::FileDialog::new()
                     .add_filter("Firmware", &["hex", "elf", "bin", "srec", "s19", "axf", "out"])
@@ -1936,7 +2040,9 @@ impl App {
                     .pick_file()
                 {
                     self.file = p.display().to_string();
+                    self.s.add_recent(&self.file.clone());
                 }
+            self.recent_menu(ui);
         });
         ui.weak("Or drop a file on this window, or on the Drop Pad (click the tray icon).");
 
@@ -2161,6 +2267,13 @@ impl App {
             &mut self.s.flash_on_drop,
             "Flash immediately when a file is dropped on this window or the Drop Pad (else the pad asks first)",
         );
+        ui.checkbox(&mut self.s.live_status, "Live status: keep the probe list and target voltages current")
+            .on_hover_text(
+                "While this window or the Drop Pad is showing and nothing else runs: lists the ST-LINKs \
+                 every 2 s (USB only) and reads each target every 10 s (hot plug: no halt, no reset). \
+                 While dropflash is using a probe, other programs (CubeIDE, CubeProgrammer) can't open it, \
+                 so they may now and then find it busy.",
+            );
         if self.tray.is_some() {
             ui.checkbox(&mut self.s.close_to_tray, "Close to tray: closing this window keeps dropflash running in the tray");
             ui.checkbox(&mut self.s.drop_pad, "Clicking the tray icon shows the Drop Pad (otherwise it opens this window)");

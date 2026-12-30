@@ -237,6 +237,27 @@ pub fn line_voltage(line: &str) -> Option<f32> {
     }
 }
 
+/// The step a line shows a command entering, for the status box: the CLI
+/// prints one line as each step of a flash starts. `None` for other lines.
+pub fn line_phase(line: &str) -> Option<&'static str> {
+    let l = line.trim().to_ascii_lowercase();
+    if l.starts_with("mass erase") && !l.contains("success") || l.starts_with("erasing") {
+        Some("Erasing")
+    } else if l.starts_with("opening and parsing file") {
+        Some("Reading the file")
+    } else if l.starts_with("memory programming") || l.starts_with("download in progress") {
+        Some("Programming")
+    } else if l.starts_with("verifying") || l.starts_with("read progress") {
+        Some("Verifying")
+    } else if l.starts_with("mcu reset") || l.starts_with("software reset") || l.starts_with("hardware reset") {
+        Some("Resetting")
+    } else if l.starts_with("st-link sn") || l.starts_with("voltage") {
+        Some("Connecting")
+    } else {
+        None
+    }
+}
+
 /// What a connect says about the probe's target, for the probe list: the
 /// device name, "no target (0 V)", or "no target". `None` if the output says
 /// nothing either way (or the probe itself could not be opened).
@@ -1129,6 +1150,18 @@ Software reset is performed
         assert!(!has_error(&lines));
         assert_eq!(failure_hint(FLASH_2_23_OK), None);
         assert!(lines.iter().all(|l| progress_percent(l).is_none()));
+    }
+
+    #[test]
+    fn phases_of_a_2_23_flash() {
+        let full = format!("{CONNECT_2_23_G0}\n{FLASH_2_23_OK}");
+        let mut seen: Vec<&str> = full.lines().filter_map(line_phase).collect();
+        seen.dedup();
+        assert_eq!(
+            seen,
+            ["Connecting", "Erasing", "Reading the file", "Programming", "Erasing", "Programming", "Verifying", "Resetting"]
+        );
+        assert_eq!(line_phase("Mass erase successfully achieved"), None);
     }
 
     #[test]

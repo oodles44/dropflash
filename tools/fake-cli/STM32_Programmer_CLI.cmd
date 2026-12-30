@@ -5,6 +5,7 @@ rem   set STM32_PRG_PATH=%CD%\tools\fake-cli\STM32_Programmer_CLI.cmd
 rem Set TWO=1 to report a second probe. Set BAD=1 to add an ST-LINK the CLI
 rem cannot open (as 2.23.0 reports one). Set FAIL=1 to make every command fail.
 rem Set NOTARGET_FILE to a path: while that file exists, connects see 0 V.
+rem Set SLOW=1 for a flash that takes about 10 s and prints each step.
 rem It prints no progress bars (batch can't easily emit bare CRs); the .sh version does.
 
 echo       STM32CubeProgrammer v2.17.0
@@ -56,10 +57,34 @@ echo %* | findstr /c:"-r32" >nul && (
   echo 0x1FFF7590 : 00200041 3233510A 35383931
 )
 echo %* | findstr /c:" -d " >nul && (
+  if defined SLOW goto slow_flash
   echo Memory Programming ...
   echo File download complete
   echo Download verified successfully
 )
+exit /b 0
+
+:slow_flash
+rem SLOW=1: a flash that takes a few seconds, step by step, with the 2.23.0
+rem step lines, so the status box and the pad can be watched.
+echo %* | findstr /c:"-e all" >nul && (
+  echo Mass erase ...
+  ping -n 3 127.0.0.1 >nul
+  echo Mass erase successfully achieved
+)
+echo Opening and parsing file: fw.hex
+echo Memory Programming ...
+echo Erasing memory corresponding to segment 0:
+ping -n 2 127.0.0.1 >nul
+echo Download in Progress:
+ping -n 4 127.0.0.1 >nul
+echo File download complete
+echo Verifying...
+echo Read progress:
+ping -n 3 127.0.0.1 >nul
+echo Download verified successfully
+echo MCU Reset
+echo Software reset is performed
 exit /b 0
 
 :list

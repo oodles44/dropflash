@@ -6,11 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- The status box and the Drop Pad show which step a flash is on: Connecting, Erasing, Programming, Verifying, Resetting (from the CLI's own step lines). The progress bar starts again for each step.
+- Recent files: a **Recent** menu beside Browse lists the last 10 firmware files flashed or loaded, with their folder; picking one loads it.
+- Live status (Settings, off by default): while the window or the Drop Pad is showing and nothing runs, the ST-LINKs are listed every 2 s and their targets read every 10 s.
 - Tray icon. Closing the window keeps dropflash running there ("Close to tray", on by default). Double-click it for the window; right-click for Open, Drop Pad and Quit.
 - Drop Pad: click the tray icon and a small always-on-top drop target pops up beside it. A dropped file flashes (the pad turns green or red), or, with "flash on drop" off, the pad shows a Flash button. Dragging a file onto the tray icon brings the pad up too. Drag it anywhere to move it.
 - One copy at a time: launching dropflash with a file while it's already open hands the file to the open copy, which flashes or loads it (on the pad if the window is in the tray). `DROPFLASH_MULTI=1` allows a second copy.
 - The version is shown in the title bar and in a new About section on the Settings tab, with links, the changelog, and an update check: GitHub is asked for the latest release 15 s after startup and then daily, and a newer one marks the Settings tab and the tray menu. It can be turned off.
-- Fake CLI: `NOTARGET_FILE` makes connects see 0 V while that file exists.
+- Fake CLI: `NOTARGET_FILE` makes connects see 0 V while that file exists; `SLOW=1` makes a flash take about 10 s, step by step.
 
 ### Changed
 - The Flash button and a fixed-size status box sit at the top of every tab. The box shows what's running (with progress), the last PASS or FAIL, or "Ready". The tab content above the log has a fixed height, so the layout no longer moves about between tabs and results.
