@@ -1672,12 +1672,13 @@ impl App {
                 .add_enabled(!self.busy_loud(), egui::Button::new("Connect / Info"))
                 .on_hover_text(
                     "Connects to the selected probe's target with the Port, Mode, Reset and Freq settings, \
-                     the way a flash does, and reads the device details. In Normal or Under reset mode this \
-                     halts or resets the chip, so its firmware may stay stopped until a reset; Hot plug doesn't.",
+                     the way a flash does, and reads the device details. In Normal or Under reset mode that \
+                     halts or resets the chip, so dropflash then tells the core to run again (-run). \
+                     Hot plug never stops it.",
                 )
                 .clicked()
             {
-                self.start(JobKind::Connect, cli::args_connect(&self.connection()), ctx);
+                self.start(JobKind::Connect, cli::args_connect_info(&self.connection()), ctx);
             }
         });
 

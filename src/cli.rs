@@ -194,6 +194,17 @@ pub fn args_connect(c: &Connection) -> Vec<String> {
     c.args()
 }
 
+/// Connect / Info: connect and read the device, then let the core run again.
+/// A Normal or Under-reset connect leaves it halted when the CLI exits; a
+/// hot-plug connect never stopped it.
+pub fn args_connect_info(c: &Connection) -> Vec<String> {
+    let mut a = c.args();
+    if c.mode != ConnectMode::HotPlug {
+        a.push("-run".into());
+    }
+    a
+}
+
 pub fn args_flash(c: &Connection, o: &FlashOpts) -> Vec<String> {
     let mut a = c.args();
     if let Some(el) = &o.external_loader {
@@ -496,6 +507,10 @@ mod tests {
             conn().args(),
             ["-c", "port=SWD", "sn=066DFF555654725187131726", "mode=UR", "reset=HWrst", "freq=4000"]
         );
+        // Connect / Info lets the core run again, unless it never stopped.
+        assert_eq!(args_connect_info(&conn()).last().map(String::as_str), Some("-run"));
+        let hot = Connection { mode: ConnectMode::HotPlug, ..conn() };
+        assert!(!args_connect_info(&hot).contains(&"-run".to_string()));
     }
 
     #[test]
