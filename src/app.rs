@@ -447,8 +447,9 @@ impl App {
     }
 
     /// The automatic check when dropflash starts, its window comes back or the
-    /// pad opens: list the ST-LINKs, then hot-plug read the selected probe's
-    /// target so its name and voltage are current. At most every 5 s.
+    /// pad opens: list the ST-LINKs, then hot-plug read each probe's target
+    /// so names and voltages are current. At most every 5 s. The same as
+    /// Refresh, but quiet.
     fn auto_check(&mut self, ctx: &egui::Context) {
         if self.busy() || self.cli.is_none() || self.pick_probe || !self.identify_queue.is_empty() {
             return;
@@ -641,14 +642,16 @@ impl App {
                         },
                     });
                 }
-                // After a background scan, read the selected probe's target
-                // again: its power or wiring may have changed since.
-                if job.quiet
-                    && self.identify_queue.is_empty()
-                    && !self.auto_flash
-                    && let Some(sn) = now.clone()
-                {
-                    self.identify_queue = vec![sn];
+                // After a background scan, read every probe's target again
+                // (selected first): power or wiring may have changed since.
+                // Probes another program has open aren't in the list.
+                if job.quiet && self.identify_queue.is_empty() && !self.auto_flash {
+                    let mut q: Vec<String> = self.probes.iter().map(|p| p.serial.clone()).collect();
+                    if let Some(sn) = &now {
+                        q.retain(|s| s != sn);
+                        q.insert(0, sn.clone());
+                    }
+                    self.identify_queue = q;
                     self.identify_quiet = true;
                 }
                 if self.auto_flash {
@@ -1656,7 +1659,7 @@ impl App {
                 .on_hover_text(
                     "Lists the ST-LINKs plugged in, then connects to each once and labels it in this list with \
                      the target it is wired to (name and voltage, or \"no target\"). Hot-plug connects: \
-                     targets are not halted or reset. dropflash also does this for the selected probe by itself \
+                     targets are not halted or reset. dropflash also does this by itself, quietly, \
                      when its window or the Drop Pad comes up.",
                 )
                 .clicked()
