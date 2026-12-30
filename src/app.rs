@@ -1752,12 +1752,12 @@ impl eframe::App for App {
 
 impl App {
     /// The window's two drop zones: above the divider loads the file, below
-    /// it loads and flashes. (On the Logs tab, which has no divider, the
-    /// halves of the window.)
+    /// it loads and flashes. (On the Logs tab, which has no divider, the top
+    /// third of the window loads and the rest flashes.)
     fn drop_zones(&self, ctx: &egui::Context) -> (egui::Rect, egui::Rect) {
         let rect = ctx.content_rect();
         let y = self.drop_split.filter(|y| *y > rect.top() + 40.0 && *y < rect.bottom() - 40.0)
-            .unwrap_or(rect.center().y);
+            .unwrap_or(rect.top() + rect.height() / 3.0);
         (rect.with_max_y(y), rect.with_min_y(y))
     }
 
