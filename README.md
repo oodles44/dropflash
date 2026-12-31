@@ -29,6 +29,7 @@ The exe is `target\release\dropflash.exe`. Copy it anywhere. A desktop shortcut 
 dropflash.exe                 open the window
 dropflash.exe fw.hex          open with fw.hex loaded and flash it (see "Flash on launch")
 dropflash.exe --auto fw.hex   flash immediately even if "Flash on launch" is off
+dropflash.exe --tray          start in the tray, no window (used by "Start with Windows")
 ```
 
 | Tab | What it does |
@@ -48,7 +49,7 @@ The Flash button and a status box sit at the top on every tab and never change s
 
 **Live status** (Settings, off by default) keeps the probe list and target voltages current while the window or the Drop Pad is showing: the ST-LINKs are listed every 2 s and their targets read (hot plug, no halt) every 10 s. While dropflash has a probe open, CubeIDE or CubeProgrammer can't, so they may occasionally find it busy.
 
-**Tray icon:** closing the window keeps dropflash running in the notification area ("Close to tray" in Settings). Double-click the icon for the window; right-click for Open, Drop Pad and Quit.
+**Tray icon:** closing the window keeps dropflash running in the notification area ("Close to tray" in Settings). Double-click the icon for the window; right-click for Open, Drop Pad and Quit. "Start with Windows" (Settings) puts dropflash in your sign-in apps (the per-user `Run` registry key, no admin rights needed), starting in the tray with no window.
 
 **Drop Pad:** click the tray icon and a small always-on-top drop target pops up beside it. Drop a `.hex` or `.elf` on it and it flashes straight away; the pad turns green or red. Dragging a file onto the tray icon brings the pad up too, and it goes away again if you drop the file somewhere else. Drag the pad anywhere to move it; **Open** or a double-click opens the window, **×** or Esc hides it. (Windows doesn't let you drop files on tray icons or taskbar buttons, which is why the pad is a small window.) Untick "Clicking the tray icon shows the Drop Pad" to have the click open the window instead.
 

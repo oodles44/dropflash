@@ -275,6 +275,9 @@ pub struct App {
     /// A file reached the pad while something else ran, so it was only
     /// loaded: the pad offers a Flash button.
     pad_confirm: bool,
+    /// Started with --tray: hide the window on the first frames (eframe
+    /// shows it after its first paint whatever the builder said).
+    hide_at_start: bool,
     /// Where the divider was last drawn (window y, points): a file dropped
     /// above it is loaded, below it flashed. None on tabs without one.
     drop_split: Option<f32>,
@@ -323,6 +326,7 @@ impl App {
         cc: &eframe::CreationContext<'_>,
         file_arg: Option<PathBuf>,
         force_auto: bool,
+        start_in_tray: bool,
         listener: Option<instance::Listener>,
     ) -> Self {
         crate::theme::apply(&cc.egui_ctx);
@@ -400,6 +404,7 @@ impl App {
             peek_released: None,
             pad_confirm: false,
             drop_split: None,
+            hide_at_start: false,
             last_size_fix: Instant::now(),
             next_update_check: Instant::now() + Duration::from_secs(15),
             update_rx: None,
@@ -433,6 +438,16 @@ impl App {
             app.auto_flash = false;
         } else {
             app.auto_check(&cc.egui_ctx);
+        }
+        // --tray (start with Windows): stay in the tray, no window. Without a
+        // tray icon there'd be no way back to it, so show it after all.
+        if start_in_tray && file_arg.is_none() {
+            if app.tray.is_some() {
+                app.main_visible = false;
+                app.hide_at_start = true;
+            } else {
+                app.show_main(&cc.egui_ctx);
+            }
         }
         app
     }
@@ -1519,6 +1534,10 @@ fn divider(ui: &mut egui::Ui, top_h: f32) -> Option<f32> {
     r.dragged().then(|| top_h + r.drag_delta().y)
 }
 
+/// The name of dropflash's entry in the user's Run key.
+#[cfg(windows)]
+const RUN_VALUE: &str = "dropflash";
+
 /// The flashable extensions, for messages: ".hex, .elf, …".
 fn ext_list() -> String {
     cli::FLASH_EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ")
@@ -1591,6 +1610,15 @@ impl eframe::App for App {
     /// launches go on in the background.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+
+        if self.hide_at_start {
+            if self.main_visible || ctx.cumulative_pass_nr() > 10 {
+                self.hide_at_start = false;
+            } else {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
+                ctx.request_repaint();
+            }
+        }
 
         while let Ok(e) = self.tray_rx.try_recv() {
             self.on_tray(e, ctx);
@@ -1774,6 +1802,34 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// "Start with Windows": the user's Run-key entry is the setting itself,
+    /// so removing it elsewhere (Task Manager's Startup apps) shows here.
+    fn start_with_windows_ui(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let exe = exe.display().to_string();
+            let wanted = format!("\"{exe}\" --tray");
+            let now = crate::win::run_at_login(RUN_VALUE);
+            let mine = now.as_deref().is_some_and(|c| c.to_lowercase().contains(&exe.to_lowercase()));
+            let mut on = mine;
+            let r = ui.checkbox(&mut on, "Start with Windows (in the tray, no window)").on_hover_text(
+                "Adds dropflash to your sign-in apps (HKCU\\...\\CurrentVersion\\Run), so the tray icon and \
+                 Drop Pad are there from the start. You can also turn it off in Task Manager, Startup apps.",
+            );
+            if r.changed()
+                && let Err(e) = crate::win::set_run_at_login(RUN_VALUE, on.then_some(wanted.as_str()))
+            {
+                self.log.push(format!("Couldn't change Start with Windows: {e}"));
+            }
+            if let Some(other) = now.filter(|_| !mine) {
+                ui.weak(format!("Set for another copy of dropflash: {other}. Ticking the box points it at this one."));
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = ui;
+    }
+
     /// The window's two drop zones: above the divider loads the file, below
     /// it loads and flashes. (On the Logs tab, which has no divider, the top
     /// third of the window loads and the rest flashes.)
@@ -2451,6 +2507,7 @@ impl App {
             );
         if self.tray.is_some() {
             ui.checkbox(&mut self.s.close_to_tray, "Close to tray: closing this window keeps dropflash running in the tray");
+            self.start_with_windows_ui(ui);
             ui.checkbox(&mut self.s.drop_pad, "Clicking the tray icon shows the Drop Pad (otherwise it opens this window)");
             ui.weak(
                 "The Drop Pad is a small always-on-top drop target by the tray icon. Dragging a file onto the \

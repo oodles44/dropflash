@@ -83,6 +83,64 @@ unsafe extern "system" {
     fn GetDpiForMonitor(monitor: *mut c_void, kind: u32, dpi_x: *mut u32, dpi_y: *mut u32) -> i32;
 }
 
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegSetKeyValueW(key: Handle, subkey: *const u16, value: *const u16, kind: u32, data: *const c_void, len: u32) -> i32;
+    fn RegDeleteKeyValueW(key: Handle, subkey: *const u16, value: *const u16) -> i32;
+    fn RegGetValueW(
+        key: Handle,
+        subkey: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        len: *mut u32,
+    ) -> i32;
+}
+
+const HKEY_CURRENT_USER: Handle = 0x8000_0001u32 as isize as Handle;
+const REG_SZ: u32 = 1;
+const RRF_RT_REG_SZ: u32 = 0x2;
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// The command line under `value` in the user's Run key (what Windows starts
+/// at sign-in), if there is one.
+pub fn run_at_login(value: &str) -> Option<String> {
+    let (key, name) = (wide(RUN_KEY), wide(value));
+    let mut buf = vec![0u16; 2048];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: NUL-terminated strings and a buffer whose size in bytes is `len`.
+    let r = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut len)
+    };
+    if r != 0 {
+        return None;
+    }
+    let chars = (len as usize / 2).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..chars]);
+    Some(s.trim_end_matches('\0').to_string())
+}
+
+/// Set (`Some`) or remove (`None`) the user's Run-key entry `value`.
+pub fn set_run_at_login(value: &str, command: Option<&str>) -> io::Result<()> {
+    let (key, name) = (wide(RUN_KEY), wide(value));
+    // SAFETY: NUL-terminated strings; `data` outlives the call and `len` is its size in bytes.
+    let r = unsafe {
+        match command {
+            Some(c) => {
+                let data = wide(c);
+                RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32)
+            }
+            None => match RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) {
+                ERROR_FILE_NOT_FOUND => 0,
+                r => r,
+            },
+        }
+    };
+    if r == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(r)) }
+}
+
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn ShellExecuteW(
@@ -252,5 +310,24 @@ pub fn work_area(x: i32, y: i32) -> Option<(Rect, bool)> {
             flags: 0,
         };
         (GetMonitorInfoW(mon, &mut info) != 0).then_some((info.work, on_screen))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Writes, reads back and removes a throwaway value in the user's Run key.
+    /// Ignored by default because it touches the registry:
+    /// `cargo test -- --ignored run_key_round_trip`
+    #[test]
+    #[ignore]
+    fn run_key_round_trip() {
+        let name = "dropflash-selftest";
+        let cmd = r#""C:\some where\dropflash.exe" --tray"#;
+        super::set_run_at_login(name, Some(cmd)).unwrap();
+        assert_eq!(super::run_at_login(name).as_deref(), Some(cmd));
+        super::set_run_at_login(name, None).unwrap();
+        assert_eq!(super::run_at_login(name), None);
+        // Removing what isn't there is fine.
+        super::set_run_at_login(name, None).unwrap();
     }
 }

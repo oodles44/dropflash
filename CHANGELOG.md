@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- "Start with Windows" (Settings, with the tray options): adds dropflash to your sign-in apps, starting in the tray with no window. Turning it off in Task Manager's Startup apps shows here too.
+- `--tray` starts dropflash in the tray without opening the window.
+
 ### Changed
 - "Log details (optional)" on the Flash tab starts expanded.
 
