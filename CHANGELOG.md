@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - "Start with Windows" (Settings, with the tray options): adds dropflash to your sign-in apps, starting in the tray with no window. Turning it off in Task Manager's Startup apps shows here too.
 - `--tray` starts dropflash in the tray without opening the window.
+- Connect / Info also reads the chip's unique ID (as a flash already did for the log). It shows, shortened to its first word, on the device line at the top (hover for all of it, click to copy) and in full in the log.
 
 ### Changed
 - "Log details (optional)" on the Flash tab starts expanded.

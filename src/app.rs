@@ -299,6 +299,9 @@ pub struct App {
     attempt: Option<Attempt>,
     /// After a flash, read the chip UID at this address, then write the row.
     pending_uid: Option<u32>,
+    /// The connected chip's unique ID, from the read after a flash or a
+    /// Connect / Info. Cleared with the device line.
+    uid: Option<String>,
     /// Rows that couldn't be written yet (log open in Excel); retried.
     pending_rows: Vec<Record>,
     last_log_retry: std::time::Instant,
@@ -415,6 +418,7 @@ impl App {
             hashes: proglog::HashCache::default(),
             attempt: None,
             pending_uid: None,
+            uid: None,
             pending_rows: vec![],
             last_log_retry: std::time::Instant::now(),
             seen: HashMap::new(),
@@ -637,7 +641,7 @@ impl App {
                 if selected && d.device_id.is_some() && !d.name.is_empty() {
                     self.set_device(d);
                 } else if selected && d.device_id.is_none() {
-                    self.device = None;
+                    self.clear_device();
                 }
             }
         }
@@ -681,7 +685,7 @@ impl App {
             } else if parse::target_summary(&out).is_some() {
                 // The probe answered but no chip did (0 V, nothing on SWD):
                 // the old device line would be stale.
-                self.device = None;
+                self.clear_device();
             }
             if let (Some(sn), Some(t)) = (self.selected_probe().map(|p| p.serial.clone()), parse::target_summary(&out)) {
                 self.seen.insert(sn, t);
@@ -730,7 +734,7 @@ impl App {
                 self.probe_idx = pick_probe_index(&self.probes, &want);
                 let now = self.selected_probe().map(|p| p.serial.clone());
                 if prev.is_some() && prev != now {
-                    self.device = None;
+                    self.clear_device();
                     let msg = format!("ST-LINK SN {} disconnected", prev.unwrap_or_default());
                     self.log.push(msg.clone());
                     self.outcome = Some(Outcome {
@@ -768,11 +772,20 @@ impl App {
                 return;
             }
             JobKind::ReadUid(addr) => {
-                if let Some(a) = self.attempt.as_mut() {
-                    match proglog::parse_uid(&out, *addr) {
-                        Some(uid) => a.rec.chip_uid = uid,
+                let uid = proglog::parse_uid(&out, *addr);
+                match self.attempt.as_mut() {
+                    Some(a) => match &uid {
+                        Some(u) => a.rec.chip_uid = u.clone(),
                         None => self.log.push("Couldn't read the chip UID; the log row leaves chip_uid blank.".into()),
-                    }
+                    },
+                    // Connect / Info asked for it: say it in the log too.
+                    None => self.log.push(match &uid {
+                        Some(u) => format!("Chip UID: {u}"),
+                        None => "Couldn't read the chip UID.".into(),
+                    }),
+                }
+                if uid.is_some() {
+                    self.uid = uid;
                 }
                 self.write_attempt();
                 return;
@@ -795,7 +808,7 @@ impl App {
                         // No chip answered: drop the old name and voltage
                         // rather than keep showing them, and the result
                         // that was about that chip.
-                        self.device = None;
+                        self.clear_device();
                         self.outcome = None;
                     }
                 }
@@ -812,6 +825,15 @@ impl App {
                     ok,
                     text: if ok { "Connected".into() } else { format!("Connect failed ({status})") },
                 });
+                // Then read the chip's unique ID (hot plug, in the background).
+                if ok && let Some(id) = self.device.as_ref().and_then(|d| d.device_id) {
+                    match self.uid_addr_for(id) {
+                        Some(addr) => self.pending_uid = Some(addr),
+                        None => self.log.push(format!(
+                            "No unique-ID address known for device 0x{id:03X}, so no chip UID. Add uid_addr to an [[overrides]] entry to fix that."
+                        )),
+                    }
+                }
             }
             JobKind::Flash => {
                 let name = PathBuf::from(&self.file)
@@ -896,13 +918,7 @@ impl App {
         }
         // The UID says which chip this really was (whatever serial was typed), so read it
         // whenever the chip answered, pass or fail. Not after a Cancel.
-        let uid_addr = d.device_id.and_then(|id| {
-            self.s
-                .override_for(id)
-                .and_then(|o| parse::parse_number(&o.uid_addr))
-                .map(|a| a as u32)
-                .or_else(|| proglog::uid_address(id))
-        });
+        let uid_addr = d.device_id.and_then(|id| self.uid_addr_for(id));
         match (uid_addr, d.device_id) {
             (Some(addr), _) if !cancelled => self.pending_uid = Some(addr),
             (None, Some(id)) => {
@@ -913,6 +929,22 @@ impl App {
             }
             _ => self.write_attempt(),
         }
+    }
+
+    /// Where this device keeps its unique ID: an override's uid_addr, else
+    /// the built-in table.
+    fn uid_addr_for(&self, id: u32) -> Option<u32> {
+        self.s
+            .override_for(id)
+            .and_then(|o| parse::parse_number(&o.uid_addr))
+            .map(|a| a as u32)
+            .or_else(|| proglog::uid_address(id))
+    }
+
+    /// The device line goes (no chip, another probe): so does its UID.
+    fn clear_device(&mut self) {
+        self.device = None;
+        self.uid = None;
     }
 
     fn start_uid_read(&mut self, addr: u32, ctx: &egui::Context) {
@@ -964,6 +996,9 @@ impl App {
     fn set_device(&mut self, d: DeviceInfo) {
         let id = d.device_id.unwrap_or(0);
         let changed = self.device.as_ref().and_then(|o| o.device_id) != d.device_id;
+        if changed {
+            self.uid = None;
+        }
         let ov = self.s.override_for(id).cloned();
 
         let base = ov
@@ -1943,7 +1978,7 @@ impl App {
                 if let Some(p) = self.selected_probe() {
                     self.s.last_serial = p.serial.clone();
                 }
-                self.device = None;
+                self.clear_device();
             }
             let refreshing = self.identify_all || self.job.as_ref().is_some_and(|j| j.kind == JobKind::ListProbes && !j.quiet);
             if ui
@@ -2011,7 +2046,23 @@ impl App {
 
         let seen = self.selected_probe().and_then(|p| self.seen.get(&p.serial));
         if let Some(d) = &self.device {
-            ui.label(RichText::new(d.summary()).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(d.summary()).strong());
+                if let Some(uid) = &self.uid {
+                    // Short form: the first word (the die's X/Y on its wafer)
+                    // is what differs between chips; the rest is wafer and lot.
+                    let short = match uid.split_once('-') {
+                        Some((first, _)) => format!("{first}…"),
+                        None => uid.clone(),
+                    };
+                    let r = ui
+                        .add(egui::Label::new(RichText::new(format!("·  UID {short}")).strong()).sense(egui::Sense::click()))
+                        .on_hover_text(format!("Chip unique ID: {uid}\nClick to copy it."));
+                    if r.clicked() {
+                        ui.ctx().copy_text(uid.clone());
+                    }
+                }
+            });
         } else if let Some(t) = seen.filter(|t| t.starts_with("no target")) {
             ui.label(RichText::new(format!("{t}: check the target's power and SWD wiring")).color(AMBER));
         } else if self.selected_probe().is_none() && self.probes.len() > 1 && !self.seen.is_empty() {
@@ -2913,7 +2964,7 @@ impl App {
                 self.pick_probe = false;
                 self.probe_idx = Some(i);
                 self.s.last_serial = self.probes[i].serial.clone();
-                self.device = None;
+                self.clear_device();
                 self.do_flash(ctx);
             } else if cancel {
                 self.pick_probe = false;
