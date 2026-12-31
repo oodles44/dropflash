@@ -5,10 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Added
 - "Start with Windows" (Settings, with the tray options): adds dropflash to your sign-in apps, starting in the tray with no window. Turning it off in Task Manager's Startup apps shows here too.
 - `--tray` starts dropflash in the tray without opening the window.
-- Connect / Info also reads the chip's unique ID (as a flash already did for the log). It shows, shortened to its first word, on the device line at the top (hover for all of it, click to copy) and in full in the log.
+- Connect / Info also reads the chip's unique ID (as a flash already did for the log). It shows on the device line at the top (click to copy) and in the log.
 
 ### Changed
 - "Log details (optional)" on the Flash tab starts expanded.
@@ -75,7 +77,8 @@ First public release.
 - Programming log: one CSV row per flash attempt, as described in [LOG_FORMAT.md](LOG_FORMAT.md). It includes SHA-256 hashes of the file and of the decoded image (`.hex`, `.srec`, `.bin`, `.elf`) and the chip's unique ID.
 - Dracula theme, app icon, and a remembered window size.
 
-[Unreleased]: https://github.com/oodles44/dropflash/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/oodles44/dropflash/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/oodles44/dropflash/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/oodles44/dropflash/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/oodles44/dropflash/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/oodles44/dropflash/compare/v0.1.0...v0.1.1

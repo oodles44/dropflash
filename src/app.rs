@@ -2049,15 +2049,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(d.summary()).strong());
                 if let Some(uid) = &self.uid {
-                    // Short form: the first word (the die's X/Y on its wafer)
-                    // is what differs between chips; the rest is wafer and lot.
-                    let short = match uid.split_once('-') {
-                        Some((first, _)) => format!("{first}…"),
-                        None => uid.clone(),
-                    };
                     let r = ui
-                        .add(egui::Label::new(RichText::new(format!("·  UID {short}")).strong()).sense(egui::Sense::click()))
-                        .on_hover_text(format!("Chip unique ID: {uid}\nClick to copy it."));
+                        .add(egui::Label::new(RichText::new(format!("·  UID {uid}")).strong()).sense(egui::Sense::click()))
+                        .on_hover_text("The chip's unique ID. Click to copy it.");
                     if r.clicked() {
                         ui.ctx().copy_text(uid.clone());
                     }
